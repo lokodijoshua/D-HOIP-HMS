@@ -1,0 +1,25 @@
+{
+  "schemaVersion": 1,
+  "migrations": {
+    "0000_foundation": {
+      "sha256": "0479547a848314338ab156e07374514aacdb26e88f0b1c22863c6edd91310514",
+      "legacyBaseline": true
+    },
+    "0001_foundation_security": {
+      "sha256": "8ee07d2003c6e8a63792e2648f539bfa53ad8f3c1108d561130050ca3ee49cee",
+      "legacyBaseline": true
+    },
+    "0002_optimal_human_robot": {
+      "sha256": "54d63ff7bdd2068011bbe4fa9c472c51a6e9a2e200d17ba231002bca97eabcb5",
+      "legacyBaseline": true
+    },
+    "0003_faulty_scorpion": {
+      "sha256": "9f879f1f3b0540ae3a94a5952e771540ee3b2901524629317a09eb780e277702",
+      "legacyBaseline": true
+    },
+    "0004_unknown_shotgun": {
+      "sha256": "e5be038af740f200c91dac958c6bf5bc2d50c6ede445fd384f77745c6a0c274a",
+      "legacyBaseline": true
+    }
+  }
+}

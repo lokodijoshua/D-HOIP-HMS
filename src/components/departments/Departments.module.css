@@ -1,0 +1,343 @@
+.page {
+  display: grid;
+  gap: 24px;
+}
+
+.header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+.eyebrow {
+  margin: 0 0 6px;
+  color: #2b6c6c;
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.title {
+  margin: 0;
+  color: #162727;
+  font-size: clamp(26px, 3vw, 38px);
+  line-height: 1.15;
+}
+
+.description {
+  max-width: 72ch;
+  margin: 10px 0 0;
+  color: #486060;
+  line-height: 1.6;
+}
+
+.grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+  gap: 16px;
+}
+
+.card,
+.panel {
+  border: 1px solid #d7e2e2;
+  border-radius: 14px;
+  background: #ffffff;
+  box-shadow: 0 8px 24px rgba(20, 48, 48, 0.06);
+}
+
+.card {
+  display: grid;
+  gap: 12px;
+  padding: 18px;
+}
+
+.cardHeader {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.cardTitle {
+  margin: 0;
+  color: #173737;
+  font-size: 18px;
+}
+
+.code {
+  display: inline-block;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  border-radius: 999px;
+  background: #eef6f5;
+  padding: 3px 9px;
+  color: #205e5e;
+  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.cardText {
+  margin: 0;
+  color: #536868;
+  line-height: 1.55;
+}
+
+.cardFooter {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border-radius: 999px;
+  padding: 4px 10px;
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.badgeActive {
+  background: #e6f5ed;
+  color: #17633f;
+}
+
+.badgeInactive {
+  background: #f4eeee;
+  color: #7a3535;
+}
+
+.panel {
+  padding: 20px;
+}
+
+.panelHeader {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 16px;
+}
+
+.panelTitle {
+  margin: 0;
+  color: #173737;
+  font-size: 20px;
+}
+
+.panelText {
+  margin: 6px 0 0;
+  color: #536868;
+  line-height: 1.55;
+}
+
+.form {
+  display: grid;
+  gap: 14px;
+}
+
+.fieldGrid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+}
+
+.field {
+  display: grid;
+  gap: 6px;
+}
+
+.full {
+  grid-column: 1 / -1;
+}
+
+.label {
+  color: #244242;
+  font-size: 14px;
+  font-weight: 700;
+}
+
+.input,
+.textarea {
+  width: 100%;
+  border: 1px solid #bfd0d0;
+  border-radius: 9px;
+  background: #fbfdfd;
+  padding: 10px 12px;
+  color: #172b2b;
+  font: inherit;
+}
+
+.input:focus,
+.textarea:focus {
+  outline: 3px solid rgba(43, 108, 108, 0.22);
+  border-color: #2b6c6c;
+}
+
+.textarea {
+  min-height: 96px;
+  resize: vertical;
+}
+
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid transparent;
+  border-radius: 9px;
+  padding: 10px 14px;
+  font: inherit;
+  font-weight: 700;
+  text-decoration: none;
+  cursor: pointer;
+}
+
+.button:disabled {
+  cursor: not-allowed;
+  opacity: 0.6;
+}
+
+.primary {
+  background: #225e5e;
+  color: #ffffff;
+}
+
+.secondary {
+  border-color: #bfd0d0;
+  background: #ffffff;
+  color: #225e5e;
+}
+
+.danger {
+  border-color: #e3bcbc;
+  background: #fff8f8;
+  color: #8a2b2b;
+}
+
+.error,
+.success,
+.notice {
+  margin: 0;
+  border-radius: 9px;
+  padding: 10px 12px;
+  line-height: 1.5;
+}
+
+.error {
+  background: #fff1f1;
+  color: #8a2020;
+}
+
+.success {
+  background: #eaf7ef;
+  color: #17633f;
+}
+
+.notice {
+  background: #eef6f5;
+  color: #205e5e;
+}
+
+.empty {
+  margin: 0;
+  border: 1px dashed #bfd0d0;
+  border-radius: 10px;
+  padding: 18px;
+  color: #536868;
+  text-align: center;
+}
+
+.meta {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 14px;
+  margin: 0;
+}
+
+.metaItem {
+  display: grid;
+  gap: 3px;
+}
+
+.metaTerm {
+  color: #5d7373;
+  font-size: 12px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+}
+
+.metaValue {
+  margin: 0;
+  color: #1d3636;
+}
+
+.tableWrap {
+  overflow-x: auto;
+}
+
+.table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 14px;
+}
+
+.table th,
+.table td {
+  border-bottom: 1px solid #e0e9e9;
+  padding: 10px 8px;
+  text-align: left;
+  vertical-align: top;
+}
+
+.table th {
+  color: #526969;
+  font-size: 12px;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.auditList {
+  display: grid;
+  gap: 10px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.auditItem {
+  border-left: 3px solid #9cc8c2;
+  padding-left: 12px;
+}
+
+.auditAction {
+  margin: 0;
+  color: #1d3b3b;
+  font-weight: 700;
+}
+
+.auditMeta {
+  margin: 3px 0 0;
+  color: #5d7373;
+  font-size: 13px;
+}
+
+@media (max-width: 720px) {
+  .fieldGrid {
+    grid-template-columns: 1fr;
+  }
+}

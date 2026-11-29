@@ -31,10 +31,21 @@ function DetailItem({
   );
 }
 
+type PatientEncounterSummary = {
+  id: string;
+  encounterType: string;
+  status: string;
+  startedAt: string;
+  closedAt: string | null;
+  departmentName: string;
+};
+
 export function PatientProfileView({
   patient,
+  encounters = [],
 }: Readonly<{
   patient: PatientProfile;
+  encounters?: PatientEncounterSummary[];
 }>) {
   const dateOfBirthDisplay = formatPatientDateDisplay(patient.identity);
   const duplicateReview = patient.registration.duplicateReview;
@@ -179,7 +190,9 @@ export function PatientProfileView({
               {patient.registration.registeredBy}
             </DetailItem>
             <DetailItem term="Source">
-              Synthetic preview (server memory only)
+              {patient.registration.source === "database"
+                ? "Hospital database"
+                : "Non-operational in-memory record"}
             </DetailItem>
             <DetailItem term="Hospital ID">
               <span className={styles.mono}>{patient.hospitalId}</span>
@@ -205,7 +218,7 @@ export function PatientProfileView({
       <section className={styles.section} aria-labelledby="audit-heading">
         <div className={styles.sectionHeader}>
           <h2 id="audit-heading" className={styles.sectionTitle}>
-            Illustrative audit history
+            Audit history
           </h2>
         </div>
         <div className={styles.sectionBody}>
@@ -214,15 +227,15 @@ export function PatientProfileView({
               <div key={event.id} className={styles.auditItem}>
                 <p className={styles.auditAction}>{event.action}</p>
                 <p className={styles.auditMeta}>
-                  {formatDateTime(event.at)} · {event.actor}
+                  {formatDateTime(event.at)} | {event.actor}
                 </p>
                 <p className={styles.auditDetail}>{event.detail}</p>
               </div>
             ))}
           </div>
           <p className={styles.hint}>
-            These in-memory events illustrate provenance only. They are not an
-            append-only, tamper-evident or compliant audit trail.
+            These audit events record patient registration provenance. The
+            database grants do not allow ordinary application updates or deletes.
           </p>
         </div>
       </section>
@@ -230,15 +243,27 @@ export function PatientProfileView({
       <section className={styles.section} aria-labelledby="encounters-heading">
         <div className={styles.sectionHeader}>
           <h2 id="encounters-heading" className={styles.sectionTitle}>
-            Encounters
+            Encounter history
           </h2>
         </div>
         <div className={styles.sectionBody}>
-          <div className={styles.futureArea}>
-            <strong>Future encounter area.</strong> Encounter implementation is
-            not part of Patient Management M1. Encounters will be patient-centred
-            operational records added in a separately approved milestone.
-          </div>
+          {encounters.length === 0 ? (
+            <p className={styles.hint}>No encounters are visible to your account.</p>
+          ) : (
+            <div className={styles.auditList}>
+              {encounters.map((encounter) => (
+                <div key={encounter.id} className={styles.auditItem}>
+                  <p className={styles.auditAction}>
+                    {encounter.departmentName} | {encounter.encounterType.replace(/_/g, " ")}
+                  </p>
+                  <p className={styles.auditMeta}>
+                    {formatDateTime(encounter.startedAt)} | {encounter.status}
+                    {encounter.closedAt ? ` | closed ${formatDateTime(encounter.closedAt)}` : ""}
+                  </p>
+                </div>
+              ))}
+            </div>
+          )}
         </div>
       </section>
     </div>

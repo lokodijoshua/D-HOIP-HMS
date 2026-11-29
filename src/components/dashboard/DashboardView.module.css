@@ -109,3 +109,51 @@
     grid-template-columns: minmax(0, 1.65fr) minmax(300px, 0.85fr);
   }
 }
+
+.workspaceGrid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 12px;
+}
+
+.workspaceCard {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  padding: 16px;
+  text-decoration: none;
+}
+
+.workspaceCard:hover {
+  border-color: var(--teal);
+}
+
+.workspaceCardTitle {
+  color: var(--ink);
+  font-size: 15px;
+  font-weight: 650;
+}
+
+.workspaceCardText {
+  color: var(--ink-muted);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.workspaceCardAction {
+  margin-top: auto;
+  color: var(--teal);
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.sectionTitle {
+  margin: 0 0 12px;
+  color: var(--ink);
+  font-size: 13px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}

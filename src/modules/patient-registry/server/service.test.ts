@@ -37,9 +37,9 @@ function setup() {
 }
 
 describe("patient registry service", () => {
-  it("registers a patient with a generated hospital ID and audit events", () => {
+  it("registers a patient with a generated hospital ID and audit events", async () => {
     const { repository, service } = setup();
-    const result = service.register(baseInput(), { submissionKey: "key-1" });
+    const result = await service.register(baseInput(), { submissionKey: "key-1" });
 
     expect(result.status).toBe("registered");
     if (result.status !== "registered") {
@@ -47,7 +47,7 @@ describe("patient registry service", () => {
     }
 
     expect(result.patient.hospitalId).toBe("D2C-2026-000001");
-    expect(result.patient.identityStatus).toBe("pending");
+    expect(result.patient.identityStatus).toBe("verified");
     expect(result.patient.identity.dateOfBirth).toBe("1990-05-12");
     expect(result.patient.contact.primaryPhone).toBe("+2348031234567");
     expect(result.patient.registration.registeredBy).toBe(
@@ -55,19 +55,38 @@ describe("patient registry service", () => {
     );
     expect(repository.allPatients()).toHaveLength(1);
 
-    const profile = service.getProfile(result.patient.id);
+    const profile = await service.getProfile(result.patient.id);
     expect(profile?.auditEvents.map((event) => event.action)).toEqual([
       "patient.registered",
       "patient.hospital_id.allocated",
+      "patient.identity.verified",
+      "patient.duplicate.searched",
     ]);
   });
 
-  it("rechecks duplicates on the server and blocks silent creation", () => {
+  it("verifies a legacy pending registration with an audited transition", async () => {
+    const repository = new InMemoryPatientRepository();
+    const service = createPatientRegistryService(repository, () => NOW);
+    const pending = repository
+      .allPatients()
+      .find((patient) => patient.identityStatus === "pending");
+    expect(pending).toBeDefined();
+
+    const verified = await service.verifyIdentity(pending!.id);
+    expect(verified?.identityStatus).toBe("verified");
+
+    const profile = await service.getProfile(pending!.id);
+    expect(profile?.identityStatus).toBe("verified");
+    expect(profile?.auditEvents.map((event) => event.action)).toContain(
+      "patient.identity.verified",
+    );
+  });
+  it("rechecks duplicates on the server and blocks silent creation", async () => {
     const { repository, service } = setup();
-    const first = service.register(baseInput(), { submissionKey: "first" });
+    const first = await service.register(baseInput(), { submissionKey: "first" });
     expect(first.status).toBe("registered");
 
-    const duplicate = service.register(baseInput(), {
+    const duplicate = await service.register(baseInput(), {
       submissionKey: "second",
     });
 
@@ -79,15 +98,15 @@ describe("patient registry service", () => {
     expect(repository.allPatients()).toHaveLength(1);
   });
 
-  it("treats an asserted exact hospital ID as a hard duplicate", () => {
+  it("treats an asserted exact hospital ID as a hard duplicate", async () => {
     const { repository, service } = setup();
-    const first = service.register(baseInput(), { submissionKey: "first" });
+    const first = await service.register(baseInput(), { submissionKey: "first" });
     expect(first.status).toBe("registered");
     if (first.status !== "registered") {
       return;
     }
 
-    const result = service.register(
+    const result = await service.register(
       baseInput({
         familyName: "Different",
         givenName: "Person",
@@ -111,11 +130,11 @@ describe("patient registry service", () => {
     expect(repository.allPatients()).toHaveLength(1);
   });
 
-  it("documents that an omitted exact-ID assertion cannot be inferred from fields", () => {
+  it("documents that an omitted exact-ID assertion cannot be inferred from fields", async () => {
     const { repository, service } = setup();
-    service.register(baseInput(), { submissionKey: "first" });
+    await service.register(baseInput(), { submissionKey: "first" });
 
-    const result = service.register(
+    const result = await service.register(
       baseInput({
         familyName: "Different",
         givenName: "Person",
@@ -131,21 +150,21 @@ describe("patient registry service", () => {
     expect(repository.allPatients()).toHaveLength(2);
   });
 
-  it("hard-blocks an asserted exact ID after a DOB-filter mismatch", () => {
+  it("hard-blocks an asserted exact ID after a DOB-filter mismatch", async () => {
     const { repository, service } = setup();
-    const first = service.register(baseInput(), { submissionKey: "first" });
+    const first = await service.register(baseInput(), { submissionKey: "first" });
     expect(first.status).toBe("registered");
     if (first.status !== "registered") {
       return;
     }
 
-    const filtered = service.search({
+    const filtered = await service.search({
       query: first.patient.hospitalId,
       dateOfBirth: "1999-01-01",
     });
     expect(filtered.results).toHaveLength(0);
 
-    const result = service.register(
+    const result = await service.register(
       baseInput({
         familyName: "Different",
         givenName: "Person",
@@ -169,11 +188,11 @@ describe("patient registry service", () => {
     expect(repository.allPatients()).toHaveLength(1);
   });
 
-  it("requires an override reason for a strong candidate", () => {
+  it("requires an override reason for a strong candidate", async () => {
     const { repository, service } = setup();
-    service.register(baseInput(), { submissionKey: "first" });
+    await service.register(baseInput(), { submissionKey: "first" });
 
-    const withoutReason = service.register(baseInput(), {
+    const withoutReason = await service.register(baseInput(), {
       duplicateReviewAcknowledged: true,
       submissionKey: "second",
     });
@@ -184,7 +203,7 @@ describe("patient registry service", () => {
     }
     expect(repository.allPatients()).toHaveLength(1);
 
-    const withReason = service.register(baseInput(), {
+    const withReason = await service.register(baseInput(), {
       duplicateReviewAcknowledged: true,
       overrideReason:
         "Different person confirmed by a separate identity document.",
@@ -203,18 +222,18 @@ describe("patient registry service", () => {
         withReason.patient.registration.duplicateReview?.overrideReason,
       ).toContain("Different person");
 
-      const profile = service.getProfile(withReason.patient.id);
+      const profile = await service.getProfile(withReason.patient.id);
       expect(profile?.auditEvents.map((event) => event.action)).toContain(
         "duplicate.reviewed",
       );
     }
   });
 
-  it("allows a reviewed possible candidate without an override reason", () => {
+  it("allows a reviewed possible candidate without an override reason", async () => {
     const { repository, service } = setup();
-    service.register(baseInput(), { submissionKey: "first" });
+    await service.register(baseInput(), { submissionKey: "first" });
 
-    const result = service.register(
+    const result = await service.register(
       baseInput({
         dateOfBirth: "1993-02-02",
         primaryPhone: "08099999999",
@@ -235,10 +254,10 @@ describe("patient registry service", () => {
     }
   });
 
-  it("never merges records automatically", () => {
+  it("never merges records automatically", async () => {
     const { repository, service } = setup();
-    const first = service.register(baseInput(), { submissionKey: "first" });
-    service.register(baseInput(), {
+    const first = await service.register(baseInput(), { submissionKey: "first" });
+    await service.register(baseInput(), {
       duplicateReviewAcknowledged: true,
       overrideReason:
         "Different person confirmed by a separate identity document.",
@@ -253,10 +272,10 @@ describe("patient registry service", () => {
     }
   });
 
-  it("is idempotent for a repeated submission key", () => {
+  it("is idempotent for a repeated submission key", async () => {
     const { repository, service } = setup();
-    const first = service.register(baseInput(), { submissionKey: "same-key" });
-    const second = service.register(baseInput(), { submissionKey: "same-key" });
+    const first = await service.register(baseInput(), { submissionKey: "same-key" });
+    const second = await service.register(baseInput(), { submissionKey: "same-key" });
 
     expect(first.status).toBe("registered");
     expect(second.status).toBe("registered");
@@ -268,11 +287,11 @@ describe("patient registry service", () => {
     }
   });
 
-  it("rejects a submission key reused with different payload details", () => {
+  it("rejects a submission key reused with different payload details", async () => {
     const { repository, service } = setup();
-    service.register(baseInput(), { submissionKey: "same-key" });
+    await service.register(baseInput(), { submissionKey: "same-key" });
 
-    const mismatch = service.register(
+    const mismatch = await service.register(
       baseInput({ givenName: "Different" }),
       { submissionKey: "same-key" },
     );
@@ -284,9 +303,9 @@ describe("patient registry service", () => {
     expect(repository.allPatients()).toHaveLength(1);
   });
 
-  it("isolates returned profiles and audit events from stored records", () => {
+  it("isolates returned profiles and audit events from stored records", async () => {
     const { repository, service } = setup();
-    const registered = service.register(baseInput(), {
+    const registered = await service.register(baseInput(), {
       submissionKey: "mutation",
     });
     expect(registered.status).toBe("registered");
@@ -294,7 +313,7 @@ describe("patient registry service", () => {
       return;
     }
 
-    const profile = service.getProfile(registered.patient.id);
+    const profile = await service.getProfile(registered.patient.id);
     expect(profile).not.toBeNull();
     if (!profile) {
       return;
@@ -304,7 +323,7 @@ describe("patient registry service", () => {
     profile.address.city = "Mutated";
     profile.auditEvents[0].detail = "Mutated";
 
-    const stored = service.getProfile(registered.patient.id);
+    const stored = await service.getProfile(registered.patient.id);
     expect(stored?.identity.familyName).toBe("Yusuf");
     expect(stored?.address.city).toBe("Lagos");
     expect(stored?.auditEvents[0].detail).toBe(
@@ -321,7 +340,7 @@ describe("patient registry service", () => {
     );
   });
 
-  it("does not share seeded nested objects across repository instances", () => {
+  it("does not share seeded nested objects across repository instances", async () => {
     const firstRepository = new InMemoryPatientRepository({
       seed: true,
       seedNow: NOW,
@@ -338,9 +357,9 @@ describe("patient registry service", () => {
     expect(secondRepository.allPatients()[0].address.city).toBe(originalCity);
   });
 
-  it("preserves an estimated age without converting it to a date of birth", () => {
+  it("preserves an estimated age without converting it to a date of birth", async () => {
     const { service } = setup();
-    const result = service.register(
+    const result = await service.register(
       baseInput({
         dateOfBirth: "",
         estimatedAgeValue: "34",
@@ -362,9 +381,9 @@ describe("patient registry service", () => {
     }
   });
 
-  it("rejects invalid input without creating a record", () => {
+  it("rejects invalid input without creating a record", async () => {
     const { repository, service } = setup();
-    const result = service.register(
+    const result = await service.register(
       baseInput({ primaryPhone: "8031234567" }),
       { submissionKey: "invalid" },
     );
@@ -373,14 +392,14 @@ describe("patient registry service", () => {
     expect(repository.allPatients()).toHaveLength(0);
   });
 
-  it("caps search results and returns a minimal projection", () => {
+  it("caps search results and returns a minimal projection", async () => {
     const { service } = setup();
 
     for (let index = 0; index < 25; index += 1) {
       const day = String((index % 25) + 1).padStart(2, "0");
       const phone = `+234803${String(1_000_000 + index)}`;
       const kinPhone = `+234803${String(2_000_000 + index)}`;
-      const result = service.register(
+      const result = await service.register(
         baseInput({
           familyName: "Testpatient",
           givenName: `Person${index}`,
@@ -394,7 +413,7 @@ describe("patient registry service", () => {
       expect(result.status).toBe("registered");
     }
 
-    const search = service.search({ query: "Testpatient" });
+    const search = await service.search({ query: "Testpatient" });
     expect(search.results).toHaveLength(20);
     expect(search.capped).toBe(true);
 
@@ -408,35 +427,35 @@ describe("patient registry service", () => {
     expect(summary).toHaveProperty("dateOfBirthDisplay");
   });
 
-  it("requires a meaningful search and supports exact hospital ID and DOB", () => {
+  it("requires a meaningful search and supports exact hospital ID and DOB", async () => {
     const { service } = setup();
-    const registered = service.register(baseInput(), {
+    const registered = await service.register(baseInput(), {
       submissionKey: "searchable",
     });
     expect(registered.status).toBe("registered");
 
-    expect(service.search({ query: "Y" }).results).toHaveLength(0);
+    expect((await service.search({ query: "Y" })).results).toHaveLength(0);
 
     if (registered.status === "registered") {
-      const byId = service.search({
+      const byId = await service.search({
         query: registered.patient.hospitalId.toLowerCase(),
       });
       expect(byId.results).toHaveLength(1);
       expect(byId.results[0].hospitalId).toBe(registered.patient.hospitalId);
 
-      const byPhone = service.search({ query: "31234567" });
+      const byPhone = await service.search({ query: "31234567" });
       expect(byPhone.results).toHaveLength(1);
       expect(byPhone.results[0].hospitalId).toBe(
         registered.patient.hospitalId,
       );
 
-      const byDob = service.search({
+      const byDob = await service.search({
         query: "Yusuf",
         dateOfBirth: "1990-05-12",
       });
       expect(byDob.results).toHaveLength(1);
 
-      const wrongDob = service.search({
+      const wrongDob = await service.search({
         query: "Yusuf",
         dateOfBirth: "1991-01-01",
       });
@@ -444,11 +463,11 @@ describe("patient registry service", () => {
     }
   });
 
-  it("caps DOB-only search results", () => {
+  it("caps DOB-only search results", async () => {
     const { service } = setup();
 
     for (let index = 0; index < 21; index += 1) {
-      const result = service.register(
+      const result = await service.register(
         baseInput({
           familyName: `Dobcap${index}`,
           givenName: "Person",
@@ -465,7 +484,7 @@ describe("patient registry service", () => {
       expect(result.status).toBe("registered");
     }
 
-    const search = service.search({
+    const search = await service.search({
       query: "",
       dateOfBirth: "1991-07-07",
     });
@@ -474,20 +493,20 @@ describe("patient registry service", () => {
     expect(search.results[0]).not.toHaveProperty("address");
   });
 
-  it("matches names in either order and supports DOB-only search", () => {
+  it("matches names in either order and supports DOB-only search", async () => {
     const { service } = setup();
-    service.register(baseInput(), { submissionKey: "searchable" });
+    await service.register(baseInput(), { submissionKey: "searchable" });
 
-    const givenFirst = service.search({ query: "Amina Yusuf" });
+    const givenFirst = await service.search({ query: "Amina Yusuf" });
     expect(givenFirst.results).toHaveLength(1);
 
-    const familyFirst = service.search({ query: "Yusuf Amina" });
+    const familyFirst = await service.search({ query: "Yusuf Amina" });
     expect(familyFirst.results).toHaveLength(1);
 
-    const crossName = service.search({ query: "Amina Bello" });
+    const crossName = await service.search({ query: "Amina Bello" });
     expect(crossName.results).toHaveLength(0);
 
-    const dobOnly = service.search({
+    const dobOnly = await service.search({
       query: "",
       dateOfBirth: "1990-05-12",
     });
@@ -495,17 +514,17 @@ describe("patient registry service", () => {
     expect(dobOnly.results[0]).not.toHaveProperty("address");
     expect(dobOnly.results[0]).not.toHaveProperty("email");
 
-    const noDob = service.search({
+    const noDob = await service.search({
       query: "",
       dateOfBirth: "1900-01-01",
     });
     expect(noDob.results).toHaveLength(0);
   });
 
-  it("returns null for an unknown patient profile", () => {
+  it("returns null for an unknown patient profile", async () => {
     const { service } = setup();
     expect(
-      service.getProfile("7a1f3c2e-5b4d-4e6f-8a90-123456789abc"),
+      await service.getProfile("7a1f3c2e-5b4d-4e6f-8a90-123456789abc"),
     ).toBeNull();
   });
 });

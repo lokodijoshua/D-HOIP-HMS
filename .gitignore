@@ -5,6 +5,9 @@
 /AGENTS.md
 /.local-ai/
 
+# Local-only implementation work records and blocker register.
+/.local-work/
+
 # Project-local agent skills. Skills are local tooling, not production source.
 /.opencode/skills/
 /.opencode/node_modules/

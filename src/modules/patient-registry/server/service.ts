@@ -6,10 +6,8 @@ import {
 import {
   formatPatientDateDisplay,
   normalizeHospitalId,
-  normalizeNameForComparison,
 } from "../domain/normalization";
 import {
-  MAX_SEARCH_RESULTS,
   MIN_OVERRIDE_REASON_LENGTH,
   type AgeUnit,
   type PatientAuditEvent,
@@ -21,12 +19,10 @@ import {
   type RegisterPatientResult,
   type SearchPatientsInput,
   type SearchPatientsResult,
+  type UpdatePatientContactInput,
 } from "../domain/types";
 import { parseRegisterPatientInput } from "../domain/validation";
-import {
-  InMemoryPatientRepository,
-  getPatientRepository,
-} from "./repository";
+import type { PatientRepository } from "./repository";
 
 function toSummary(patient: PatientRecord, now: Date): PatientSummary {
   return {
@@ -39,42 +35,6 @@ function toSummary(patient: PatientRecord, now: Date): PatientSummary {
     primaryPhone: patient.contact.primaryPhone,
     identityStatus: patient.identityStatus,
   };
-}
-
-function searchableNameParts(patient: PatientRecord): string[] {
-  return normalizeNameForComparison(
-    [
-      patient.identity.familyName,
-      patient.identity.givenName,
-      patient.identity.middleName,
-      patient.identity.preferredName,
-    ]
-      .filter(Boolean)
-      .join(" "),
-  )
-    .split(" ")
-    .filter(Boolean);
-}
-
-function matchesNameQuery(
-  patient: PatientRecord,
-  queryTokens: string[],
-): boolean {
-  if (queryTokens.length === 0) {
-    return false;
-  }
-
-  const nameParts = searchableNameParts(patient);
-  return queryTokens.every((token) =>
-    nameParts.some((part) => part.includes(token)),
-  );
-}
-
-function matchesDateOfBirth(
-  patient: PatientRecord,
-  dateOfBirth: string | undefined,
-): boolean {
-  return !dateOfBirth || patient.identity.dateOfBirth === dateOfBirth;
 }
 
 function registrationFingerprint(
@@ -110,104 +70,83 @@ function registrationFingerprint(
     .digest("hex");
 }
 
+function buildAuditEvents(
+  patient: PatientRecord,
+  candidatesCount: number,
+  strongCandidate: boolean,
+  source: "synthetic-preview" | "database",
+): PatientAuditEvent[] {
+  const baseTime = new Date(patient.registration.registeredAt).getTime();
+  const at = (offsetMs: number) =>
+    new Date(baseTime + offsetMs).toISOString();
+
+  const events: PatientAuditEvent[] = [
+    {
+      id: globalThis.crypto.randomUUID(),
+      at: at(0),
+      action: "patient.registered",
+      actor: patient.registration.registeredBy,
+      detail:
+        source === "database"
+          ? "Patient registered in the database."
+          : "Patient registered in the synthetic preview.",
+    },
+    {
+      id: globalThis.crypto.randomUUID(),
+      at: at(1),
+      action: "patient.hospital_id.allocated",
+      actor: patient.registration.registeredBy,
+      detail: `Hospital ID ${patient.hospitalId} allocated.`,
+    },
+  ];
+
+  events.push({
+    id: globalThis.crypto.randomUUID(),
+    at: at(2),
+    action: "patient.identity.verified",
+    actor: patient.registration.registeredBy,
+    detail:
+      "Internal registration verification completed by an authorized Registry employee; this is not a real-world identity-document verification.",
+  });
+
+  events.push({
+    id: globalThis.crypto.randomUUID(),
+    at: at(3),
+    action: "patient.duplicate.searched",
+    actor: patient.registration.registeredBy,
+    detail: `${candidatesCount} candidate(s) evaluated before registration.`,
+  });
+
+  if (candidatesCount > 0) {
+    events.push({
+      id: globalThis.crypto.randomUUID(),
+      at: at(4),
+      action: "duplicate.reviewed",
+      actor: patient.registration.registeredBy,
+      detail: `${candidatesCount} candidate(s) reviewed; ${
+        strongCandidate
+          ? "a strong candidate was bypassed with a recorded reason."
+          : "no strong candidate was present."
+      }`,
+    });
+  }
+
+  return events;
+}
+
 export function createPatientRegistryService(
-  repository: InMemoryPatientRepository,
+  repository: PatientRepository,
   now: () => Date = () => new Date(),
 ) {
   return {
-    search(input: SearchPatientsInput): SearchPatientsResult {
-      const currentTime = now();
-      const query = input.query.trim();
-      const hasDateFilter = Boolean(input.dateOfBirth);
-
-      if (!query && !hasDateFilter) {
-        return { results: [], capped: false };
-      }
-
-      if (query && query.length < 2) {
-        return { results: [], capped: false };
-      }
-
-      const exactHospitalId = normalizeHospitalId(query);
-      if (exactHospitalId) {
-        const patient = repository.findByHospitalId(exactHospitalId);
-        return {
-          results:
-            patient && matchesDateOfBirth(patient, input.dateOfBirth)
-              ? [toSummary(patient, currentTime)]
-              : [],
-          capped: false,
-        };
-      }
-
-      const normalizedQuery = normalizeNameForComparison(query);
-      const queryTokens = normalizedQuery.split(" ").filter(Boolean);
-      const queryDigits = query.replace(/\D/g, "");
-      const matches: PatientRecord[] = [];
-
-      for (const patient of repository.allPatients()) {
-        if (!matchesDateOfBirth(patient, input.dateOfBirth)) {
-          continue;
-        }
-
-        if (!query) {
-          matches.push(patient);
-          continue;
-        }
-
-        const nameMatch = matchesNameQuery(patient, queryTokens);
-        const phoneMatch =
-          queryDigits.length >= 4 &&
-          [patient.contact.primaryPhone, patient.contact.secondaryPhone].some(
-            (phone) => phone.replace(/\D/g, "").includes(queryDigits),
-          );
-        const hospitalIdMatch =
-          query.toUpperCase().includes("D2C") &&
-          patient.hospitalId.includes(query.toUpperCase());
-
-        if (nameMatch || phoneMatch || hospitalIdMatch) {
-          matches.push(patient);
-        }
-      }
-
-      const firstQueryToken = queryTokens[0] ?? "";
-
-      matches.sort((left, right) => {
-        const leftPrefix = firstQueryToken
-          ? searchableNameParts(left).some((part) =>
-              part.startsWith(firstQueryToken),
-            )
-            ? 0
-            : 1
-          : 1;
-        const rightPrefix = firstQueryToken
-          ? searchableNameParts(right).some((part) =>
-              part.startsWith(firstQueryToken),
-            )
-            ? 0
-            : 1
-          : 1;
-
-        return (
-          leftPrefix - rightPrefix ||
-          left.identity.familyName.localeCompare(right.identity.familyName) ||
-          left.identity.givenName.localeCompare(right.identity.givenName) ||
-          left.hospitalId.localeCompare(right.hospitalId)
-        );
-      });
-
-      return {
-        results: matches
-          .slice(0, MAX_SEARCH_RESULTS)
-          .map((patient) => toSummary(patient, currentTime)),
-        capped: matches.length > MAX_SEARCH_RESULTS,
-      };
+    async search(input: SearchPatientsInput): Promise<SearchPatientsResult> {
+      return repository.search(input, now());
     },
 
-    register(
+    async register(
       input: unknown,
       options: RegisterPatientOptions = {},
-    ): RegisterPatientResult {
+    ): Promise<RegisterPatientResult> {
       const currentTime = now();
       const parsed = parseRegisterPatientInput(input, currentTime);
 
@@ -221,174 +160,211 @@ export function createPatientRegistryService(
         options.assertedHospitalId,
       );
 
-      if (submissionKey) {
-        const existing = repository.findIdempotentResult(submissionKey);
+      return repository.transaction(async (tx) => {
+        const scopedSubmissionKey = submissionKey
+          ? `${tx.actorSubject}:${submissionKey}`
+          : "";
 
-        if (existing) {
-          if (existing.payloadFingerprint !== payloadFingerprint) {
+        if (scopedSubmissionKey) {
+          await tx.lockSubmissionKey(scopedSubmissionKey);
+          const existing = await tx.findIdempotentResult(scopedSubmissionKey);
+
+          if (existing) {
+            if (existing.payloadFingerprint !== payloadFingerprint) {
+              return {
+                status: "invalid" as const,
+                errors: {
+                  submissionKey:
+                    "This submission key was already used for different patient details.",
+                },
+              };
+            }
+
+            const existingPatient = await tx.findById(existing.patientId);
+            if (!existingPatient) {
+              return {
+                status: "invalid" as const,
+                errors: {
+                  submissionKey:
+                    "The previous submission no longer resolves to a patient. Start a new registration.",
+                },
+              };
+            }
+
+            return { status: "registered" as const, patient: existingPatient };
+          }
+        }
+
+        await tx.lockRegistrationIdentity(parsed.value);
+
+        const candidatePatients = await tx.findCandidatePatients(
+          parsed.value,
+          options.assertedHospitalId,
+        );
+        const candidates = findDuplicateCandidates(
+          parsed.value,
+          candidatePatients,
+          options.assertedHospitalId,
+        );
+        const strongCandidate = hasStrongCandidate(candidates);
+        const overrideReason = options.overrideReason?.trim() ?? "";
+
+        if (candidates.length > 0) {
+          const candidateSummaries = candidates.map(({ patient, ...candidate }) => ({
+            ...candidate,
+            patient: toSummary(patient, currentTime),
+          }));
+
+          if (!options.duplicateReviewAcknowledged) {
             return {
-              status: "invalid",
-              errors: {
-                submissionKey:
-                  "This submission key was already used for different patient details.",
-              },
+              status: "duplicate_review" as const,
+              candidates: candidateSummaries,
+              hasStrongCandidate: strongCandidate,
             };
           }
 
-          const existingPatient = repository.findById(existing.patientId);
-          if (existingPatient) {
-            return { status: "registered", patient: existingPatient };
+          if (
+            strongCandidate &&
+            overrideReason.length < MIN_OVERRIDE_REASON_LENGTH
+          ) {
+            return {
+              status: "duplicate_review" as const,
+              candidates: candidateSummaries,
+              hasStrongCandidate: strongCandidate,
+              overrideReasonError: `Provide an explanatory reason of at least ${MIN_OVERRIDE_REASON_LENGTH} characters.`,
+            };
           }
         }
-      }
 
-      const candidates = findDuplicateCandidates(
-        parsed.value,
-        repository.allPatients(),
-        options.assertedHospitalId,
-      );
-      const strongCandidate = hasStrongCandidate(candidates);
-      const overrideReason = options.overrideReason?.trim() ?? "";
-
-      if (candidates.length > 0) {
-        if (!options.duplicateReviewAcknowledged) {
-          return {
-            status: "duplicate_review",
-            candidates: candidates.map(({ patient, ...candidate }) => ({
-              ...candidate,
-              patient: toSummary(patient, currentTime),
-            })),
-            hasStrongCandidate: strongCandidate,
-          };
-        }
-
-        if (
-          strongCandidate &&
-          overrideReason.length < MIN_OVERRIDE_REASON_LENGTH
-        ) {
-          return {
-            status: "duplicate_review",
-            candidates: candidates.map(({ patient, ...candidate }) => ({
-              ...candidate,
-              patient: toSummary(patient, currentTime),
-            })),
-            hasStrongCandidate: strongCandidate,
-            overrideReasonError: `Provide an explanatory reason of at least ${MIN_OVERRIDE_REASON_LENGTH} characters.`,
-          };
-        }
-      }
-
-      const hospitalId = repository.allocateHospitalId(currentTime);
-      const registeredAt = currentTime.toISOString();
-      const patient: PatientRecord = {
-        id: globalThis.crypto.randomUUID(),
-        hospitalId,
-        identity: {
-          familyName: parsed.value.familyName,
-          givenName: parsed.value.givenName,
-          middleName: parsed.value.middleName,
-          preferredName: parsed.value.preferredName,
-          nameStatus: "complete",
-          sex: parsed.value.sex,
-          dateOfBirth: parsed.value.dateOfBirth,
-          dobPrecision: parsed.value.dateOfBirth ? "exact" : "estimated",
-          estimatedAge: parsed.value.dateOfBirth
-            ? null
-            : {
-                value: Number(parsed.value.estimatedAgeValue),
-                unit: parsed.value.estimatedAgeUnit as AgeUnit,
-                asOf: parsed.value.estimatedAgeAsOf,
-              },
-        },
-        contact: {
-          primaryPhone: parsed.value.primaryPhone,
-          secondaryPhone: parsed.value.secondaryPhone,
-          email: parsed.value.email,
-        },
-        address: {
-          line1: parsed.value.addressLine1,
-          line2: parsed.value.addressLine2,
-          city: parsed.value.city,
-          state: parsed.value.state,
-          postalCode: parsed.value.postalCode,
-          country: "Nigeria",
-        },
-        nextOfKin: {
-          fullName: parsed.value.nextOfKinName,
-          relationship: parsed.value.nextOfKinRelationship,
-          phone: parsed.value.nextOfKinPhone,
-        },
-        identityStatus: "pending",
-        registration: {
-          registeredAt,
-          registeredBy: "Synthetic Registrar",
-          source: "synthetic-preview",
-          duplicateReview:
-            candidates.length > 0
-              ? {
-                  candidateCount: candidates.length,
-                  hasStrongCandidate: strongCandidate,
-                  overrideReason,
-                }
-              : null,
-        },
-      };
-
-      const events: PatientAuditEvent[] = [
-        {
+        const hospitalId = await tx.allocateHospitalId(currentTime);
+        const registeredAt = currentTime.toISOString();
+        const patient: PatientRecord = {
           id: globalThis.crypto.randomUUID(),
-          at: registeredAt,
-          action: "patient.registered",
-          actor: "Synthetic Registrar",
-          detail: "Patient registered in the synthetic preview.",
-        },
-        {
-          id: globalThis.crypto.randomUUID(),
-          at: registeredAt,
-          action: "patient.hospital_id.allocated",
-          actor: "Synthetic Registrar",
-          detail: `Hospital ID ${hospitalId} allocated.`,
-        },
-      ];
+          hospitalId,
+          identity: {
+            familyName: parsed.value.familyName,
+            givenName: parsed.value.givenName,
+            middleName: parsed.value.middleName,
+            preferredName: parsed.value.preferredName,
+            nameStatus: "complete",
+            sex: parsed.value.sex,
+            dateOfBirth: parsed.value.dateOfBirth,
+            dobPrecision: parsed.value.dateOfBirth ? "exact" : "estimated",
+            estimatedAge: parsed.value.dateOfBirth
+              ? null
+              : {
+                  value: Number(parsed.value.estimatedAgeValue),
+                  unit: parsed.value.estimatedAgeUnit as AgeUnit,
+                  asOf: parsed.value.estimatedAgeAsOf,
+                },
+          },
+          contact: {
+            primaryPhone: parsed.value.primaryPhone,
+            secondaryPhone: parsed.value.secondaryPhone,
+            email: parsed.value.email,
+          },
+          address: {
+            line1: parsed.value.addressLine1,
+            line2: parsed.value.addressLine2,
+            city: parsed.value.city,
+            state: parsed.value.state,
+            postalCode: parsed.value.postalCode,
+            country: "Nigeria",
+          },
+          nextOfKin: {
+            fullName: parsed.value.nextOfKinName,
+            relationship: parsed.value.nextOfKinRelationship,
+            phone: parsed.value.nextOfKinPhone,
+          },
+          identityStatus: "verified",
+          registration: {
+            registeredAt,
+            registeredBy: tx.actorLabel,
+            source: tx.dataSource,
+            duplicateReview:
+              candidates.length > 0
+                ? {
+                    candidateCount: candidates.length,
+                    hasStrongCandidate: strongCandidate,
+                    overrideReason,
+                  }
+                : null,
+          },
+        };
 
-      if (candidates.length > 0) {
-        events.push({
-          id: globalThis.crypto.randomUUID(),
-          at: registeredAt,
-          action: "duplicate.reviewed",
-          actor: "Synthetic Registrar",
-          detail: `${candidates.length} candidate(s) reviewed; ${
-            strongCandidate
-              ? "a strong candidate was bypassed with a recorded reason."
-              : "no strong candidate was present."
-          }`,
-        });
-      }
-
-      repository.save(patient);
-      repository.appendAuditEvents(patient.id, events);
-
-      if (submissionKey) {
-        repository.rememberIdempotentResult(
-          submissionKey,
-          patient.id,
-          payloadFingerprint,
+        const events = buildAuditEvents(
+          patient,
+          candidates.length,
+          strongCandidate,
+          tx.dataSource,
         );
-      }
 
-      return { status: "registered", patient };
+        await tx.save(patient);
+        await tx.appendAuditEvents(patient.id, events);
+
+        if (scopedSubmissionKey) {
+          await tx.rememberIdempotentResult(
+            scopedSubmissionKey,
+            patient.id,
+            payloadFingerprint,
+          );
+        }
+
+        return { status: "registered" as const, patient };
+      });
     },
 
-    getProfile(patientId: string): PatientProfile | null {
-      const patient = repository.findById(patientId);
-      if (!patient) {
-        return null;
-      }
+    async getProfile(patientId: string): Promise<PatientProfile | null> {
+      return repository.getProfile(patientId);
+    },
 
-      return {
-        ...patient,
-        auditEvents: repository.getAuditEvents(patientId),
-      };
+    async verifyIdentity(patientId: string): Promise<PatientRecord | null> {
+      return repository.transaction(async (tx) => {
+        const existing = await tx.findById(patientId);
+        if (!existing) {
+          return null;
+        }
+        if (existing.identityStatus === "verified") {
+          return existing;
+        }
+        const updated = await tx.verifyIdentity(patientId);
+        if (!updated) {
+          return null;
+        }
+        await tx.appendAuditEvents(patientId, [
+          {
+            id: globalThis.crypto.randomUUID(),
+            at: now().toISOString(),
+            action: "patient.identity.verified",
+            actor: tx.actorLabel,
+            detail:
+              "Internal registration verification completed by an authorized Registry employee; this is not a real-world identity-document verification.",
+          },
+        ]);
+        return updated;
+      });
+    },
+
+    async updateContact(
+      patientId: string,
+      input: UpdatePatientContactInput,
+    ): Promise<PatientRecord | null> {
+      return repository.transaction(async (tx) => {
+        const updated = await tx.updateContact(patientId, input);
+        if (!updated) {
+          return null;
+        }
+        await tx.appendAuditEvents(patientId, [
+          {
+            id: globalThis.crypto.randomUUID(),
+            at: now().toISOString(),
+            action: "patient.demographics.updated",
+            actor: tx.actorLabel,
+            detail: "Patient contact, address or next-of-kin details updated.",
+          },
+        ]);
+        return updated;
+      });
     },
   };
 }
@@ -396,12 +372,3 @@ export function createPatientRegistryService(
 export type PatientRegistryService = ReturnType<
   typeof createPatientRegistryService
 >;
-
-let patientRegistryService: PatientRegistryService | undefined;
-
-export function getPatientRegistryService(): PatientRegistryService {
-  patientRegistryService ??= createPatientRegistryService(
-    getPatientRepository(),
-  );
-  return patientRegistryService;
-}

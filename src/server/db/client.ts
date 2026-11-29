@@ -1,6 +1,7 @@
 import { drizzle, type PostgresJsDatabase } from "drizzle-orm/postgres-js";
 import postgres from "postgres";
-import * as schema from "./stage-b-schema";
+import * as schema from "./schema";
+import { buildPostgresConnectionOptions } from "./connection-options";
 
 export type Database = PostgresJsDatabase<typeof schema>;
 
@@ -14,8 +15,7 @@ export function getDb(): Database {
     throw new Error("DATABASE_URL is not configured.");
   }
 
-  // Provisional settings for a transaction-pooled runtime connection; validate in Stage B.
-  client ??= postgres(connectionString, { max: 1, prepare: false });
+  client ??= postgres(connectionString, buildPostgresConnectionOptions());
   database ??= drizzle(client, { schema });
 
   return database;

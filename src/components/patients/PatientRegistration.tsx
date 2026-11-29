@@ -6,9 +6,15 @@ import {
   useRef,
   useState,
   type FormEvent,
+  type ReactNode,
 } from "react";
 import { StatusBadge } from "@/components/dashboard/StatusBadge";
 import { getLagosDateKey } from "@/modules/patient-registry/domain/dates";
+import {
+  duplicateStepStatus,
+  type DuplicateOutcome,
+  type RegistrationPhase,
+} from "@/modules/patient-registry/domain/registration-progress";
 import { normalizeHospitalId } from "@/modules/patient-registry/domain/normalization";
 import { NIGERIAN_STATES } from "@/modules/patient-registry/domain/nigeria";
 import {
@@ -30,7 +36,14 @@ import { PatientResultsTable } from "./PatientResultsTable";
 import { PatientSearchForm } from "./PatientSearchForm";
 import styles from "./Patients.module.css";
 
-type Phase = "search" | "form" | "duplicate" | "registered";
+type Phase = RegistrationPhase;
+
+const REGISTRATION_STEPS: ReadonlyArray<{ phase: Phase; label: string }> = [
+  { phase: "search", label: "Search" },
+  { phase: "form", label: "Details" },
+  { phase: "duplicate", label: "Duplicate review" },
+  { phase: "registered", label: "Registered" },
+];
 
 type FormState = {
   familyName: string;
@@ -145,17 +158,44 @@ function sexLabel(sex: Sex): string {
   return sex.charAt(0).toUpperCase() + sex.slice(1);
 }
 
+function displayValue(value: string): string {
+  return value.trim() || "Not entered";
+}
+
+function summaryAge(form: FormState): string {
+  if (form.ageMode === "exact") {
+    return displayValue(form.dateOfBirth);
+  }
+
+  if (!form.estimatedAgeValue.trim()) {
+    return "Not entered";
+  }
+
+  const age = `${form.estimatedAgeValue.trim()} ${form.estimatedAgeUnit}`;
+  const asOf = form.estimatedAgeAsOf.trim();
+
+  return asOf
+    ? `${age} (estimated as of ${asOf})`
+    : `${age} (as-of date not entered)`;
+}
+
 function fieldErrorId(field: string): string {
   return `field-${field}-error`;
 }
 
-function errorAttributes(errors: RegistrationFieldErrors, field: string) {
-  return errors[field]
-    ? {
-        "aria-invalid": true as const,
-        "aria-describedby": fieldErrorId(field),
-      }
-    : {};
+function errorAttributes(
+  errors: RegistrationFieldErrors,
+  field: string,
+  hintId?: string,
+) {
+  const describedBy = [hintId, errors[field] ? fieldErrorId(field) : undefined]
+    .filter(Boolean)
+    .join(" ");
+
+  return {
+    ...(errors[field] ? { "aria-invalid": true as const } : {}),
+    ...(describedBy ? { "aria-describedby": describedBy } : {}),
+  };
 }
 
 function FieldError({
@@ -219,6 +259,179 @@ function ErrorSummary({
   );
 }
 
+function ReviewItem({
+  term,
+  children,
+}: Readonly<{
+  term: string;
+  children: ReactNode;
+}>) {
+  return (
+    <div className={styles.reviewSummaryItem}>
+      <dt className={styles.reviewSummaryTerm}>{term}</dt>
+      <dd className={styles.reviewSummaryValue}>{children}</dd>
+    </div>
+  );
+}
+
+function RegistrationReviewSummary({ form }: Readonly<{ form: FormState }>) {
+  const address = [form.addressLine1, form.addressLine2]
+    .filter(Boolean)
+    .join(", ");
+
+  return (
+    <div className={styles.reviewSummary}>
+      <p className={styles.panelEyebrow}>Before registering</p>
+      <p className={styles.reviewSummaryDescription}>
+        Confirm the information below. The server will recheck duplicates when
+        you register.
+      </p>
+
+      <dl className={styles.reviewSummaryList}>
+        <ReviewItem term="Family name">
+          {displayValue(form.familyName)}
+        </ReviewItem>
+        <ReviewItem term="Given name">
+          {displayValue(form.givenName)}
+        </ReviewItem>
+        <ReviewItem term="Middle name">
+          {displayValue(form.middleName)}
+        </ReviewItem>
+        <ReviewItem term="Preferred name">
+          {displayValue(form.preferredName)}
+        </ReviewItem>
+        <ReviewItem term="Sex">
+          {form.sex ? sexLabel(form.sex as Sex) : "Not entered"}
+        </ReviewItem>
+        <ReviewItem
+          term={
+            form.ageMode === "exact" ? "Exact date of birth" : "Estimated age"
+          }
+        >
+          {summaryAge(form)}
+        </ReviewItem>
+        <ReviewItem term="Primary phone">
+          {displayValue(form.primaryPhone)}
+        </ReviewItem>
+        <ReviewItem term="Secondary phone">
+          {displayValue(form.secondaryPhone)}
+        </ReviewItem>
+        <ReviewItem term="Email">{displayValue(form.email)}</ReviewItem>
+        <ReviewItem term="Address">
+          {address || "Not entered"}
+        </ReviewItem>
+        <ReviewItem term="City or town">{displayValue(form.city)}</ReviewItem>
+        <ReviewItem term="State or FCT">{displayValue(form.state)}</ReviewItem>
+        <ReviewItem term="Postal code">
+          {displayValue(form.postalCode)}
+        </ReviewItem>
+        <ReviewItem term="Country">Nigeria</ReviewItem>
+        <ReviewItem term="Next-of-kin name">
+          {displayValue(form.nextOfKinName)}
+        </ReviewItem>
+        <ReviewItem term="Next-of-kin relationship">
+          {displayValue(form.nextOfKinRelationship)}
+        </ReviewItem>
+        <ReviewItem term="Next-of-kin phone">
+          {displayValue(form.nextOfKinPhone)}
+        </ReviewItem>
+      </dl>
+
+      <p className={styles.reviewSummaryNote}>
+        Internal registration verification is completed by the authorized
+        Registry employee. This is not a real-world identity-document verification.
+      </p>
+    </div>
+  );
+}
+
+function RegistrationProgress({
+  phase,
+  duplicateReviewShown,
+  duplicateOutcome,
+}: Readonly<{
+  phase: Phase;
+  duplicateReviewShown: boolean;
+  duplicateOutcome: DuplicateOutcome;
+}>) {
+  const currentIndex = REGISTRATION_STEPS.findIndex(
+    (step) => step.phase === phase,
+  );
+  const safeIndex = currentIndex >= 0 ? currentIndex : 0;
+  const currentStep = REGISTRATION_STEPS[safeIndex];
+
+  return (
+    <nav className={styles.progress} aria-label="Registration progress">
+      <p className={styles.progressSummary} aria-live="polite">
+        Step {safeIndex + 1} of {REGISTRATION_STEPS.length}:{" "}
+        {currentStep.label}
+      </p>
+      <ol className={styles.progressList}>
+        {REGISTRATION_STEPS.map((step, index) => {
+          let state: "completed" | "current" | "upcoming" | "attention";
+          let stateLabel: string;
+
+          if (step.phase === "duplicate") {
+            const duplicate = duplicateStepStatus(
+              phase,
+              duplicateReviewShown,
+              duplicateOutcome,
+            );
+            state = duplicate.state;
+            stateLabel = duplicate.label;
+          } else {
+            state =
+              index < safeIndex
+                ? "completed"
+                : index === safeIndex
+                  ? "current"
+                  : "upcoming";
+            stateLabel =
+              state === "completed"
+                ? "Done"
+                : state === "current"
+                  ? "Current"
+                  : "Upcoming";
+          }
+
+          const stateClass =
+            state === "completed"
+              ? styles.progressCompleted
+              : state === "current"
+                ? styles.progressCurrent
+                : state === "attention"
+                  ? styles.progressSkipped
+                  : styles.progressUpcoming;
+
+          return (
+            <li
+              key={step.phase}
+              className={`${styles.progressItem} ${stateClass}`}
+              aria-current={state === "current" ? "step" : undefined}
+            >
+              <span className={styles.progressMarker} aria-hidden="true">
+                {state === "completed"
+                  ? "\u2713"
+                  : state === "attention"
+                    ? "!"
+                    : index + 1}
+              </span>
+              <span className={styles.progressCopy}>
+                <span className={styles.progressLabel}>{step.label}</span>
+                <span className={styles.progressState}>{stateLabel}</span>
+              </span>
+            </li>
+          );
+        })}
+      </ol>
+      <p className={styles.progressNote}>
+        Progress shows your place in the flow. A completed search with no matches
+        is recorded separately from a failed or unchecked duplicate review.
+      </p>
+    </nav>
+  );
+}
+
 export function PatientRegistration() {
   const [phase, setPhase] = useState<Phase>("search");
   const [searchQuery, setSearchQuery] = useState("");
@@ -232,20 +445,30 @@ export function PatientRegistration() {
     useState(false);
   const [searched, setSearched] = useState(false);
   const [searchLoading, setSearchLoading] = useState(false);
-  const [searchError, setSearchError] = useState<string | undefined>();
+  const [searchFieldErrors, setSearchFieldErrors] =
+    useState<RegistrationFieldErrors>({});
+  const [searchServiceError, setSearchServiceError] = useState<
+    string | undefined
+  >();
   const [form, setForm] = useState<FormState>(EMPTY_FORM);
   const [errors, setErrors] = useState<RegistrationFieldErrors>({});
   const [loading, setLoading] = useState(false);
   const [submissionKey, setSubmissionKey] = useState("");
   const [candidates, setCandidates] = useState<DuplicateCandidate[]>([]);
   const [hasStrongCandidate, setHasStrongCandidate] = useState(false);
+  const [duplicateReviewShown, setDuplicateReviewShown] = useState(false);
+  const [duplicateOutcome, setDuplicateOutcome] = useState<DuplicateOutcome>(
+    "not_checked",
+  );
   const [overrideReason, setOverrideReason] = useState("");
   const [overrideError, setOverrideError] = useState<string | undefined>();
   const [registered, setRegistered] =
     useState<RegisteredPatientSummary | null>(null);
+  const searchHeading = useRef<HTMLHeadingElement>(null);
   const formHeading = useRef<HTMLHeadingElement>(null);
   const duplicateHeading = useRef<HTMLHeadingElement>(null);
   const successHeading = useRef<HTMLHeadingElement>(null);
+  const previousPhase = useRef<Phase | null>(null);
 
   useEffect(() => {
     setForm((current) => ({
@@ -256,7 +479,16 @@ export function PatientRegistration() {
   }, []);
 
   useEffect(() => {
-    if (phase === "form") {
+    const previous = previousPhase.current;
+    previousPhase.current = phase;
+
+    if (previous === null || previous === phase) {
+      return;
+    }
+
+    if (phase === "search") {
+      searchHeading.current?.focus();
+    } else if (phase === "form") {
       formHeading.current?.focus();
     } else if (phase === "duplicate") {
       duplicateHeading.current?.focus();
@@ -270,6 +502,7 @@ export function PatientRegistration() {
     value: FormState[K],
   ) => {
     setForm((current) => ({ ...current, [key]: value }));
+    setSubmissionKey(createSubmissionKey());
   };
 
   const buildRegistrationInput = () => ({
@@ -301,7 +534,8 @@ export function PatientRegistration() {
   const handleSearch = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     setSearchLoading(true);
-    setSearchError(undefined);
+    setSearchFieldErrors({});
+    setSearchServiceError(undefined);
 
     try {
       const response = await searchPatientsAction({
@@ -315,11 +549,8 @@ export function PatientRegistration() {
         setAssertedHospitalId("");
         setExactHospitalIdMatchFound(false);
         setSearched(false);
-        setSearchError(
-          response.errors.query ??
-            response.errors.dateOfBirth ??
-            "Check the search details.",
-        );
+        setDuplicateOutcome("not_checked");
+        setSearchFieldErrors(response.errors);
         return;
       }
 
@@ -336,13 +567,17 @@ export function PatientRegistration() {
         ),
       );
       setSearched(true);
+      setDuplicateOutcome(
+        response.results.length === 0 ? "no_matches" : "matches",
+      );
     } catch {
       setSearchResults(null);
       setSearchCapped(false);
       setAssertedHospitalId("");
       setExactHospitalIdMatchFound(false);
       setSearched(false);
-      setSearchError("The synthetic patient search is unavailable.");
+      setDuplicateOutcome("failed");
+      setSearchServiceError("The patient search is unavailable.");
     } finally {
       setSearchLoading(false);
     }
@@ -354,6 +589,7 @@ export function PatientRegistration() {
     }
 
     setErrors({});
+    setDuplicateReviewShown(false);
     setPhase("form");
   };
 
@@ -381,6 +617,7 @@ export function PatientRegistration() {
 
       if (response.status === "invalid") {
         setErrors(response.errors);
+        setDuplicateReviewShown(false);
         setPhase("form");
         return;
       }
@@ -388,11 +625,13 @@ export function PatientRegistration() {
       setCandidates(response.candidates);
       setHasStrongCandidate(response.hasStrongCandidate);
       setOverrideError(response.overrideReasonError);
+      setDuplicateReviewShown(true);
       setPhase("duplicate");
     } catch {
       setErrors({
-        form: "The synthetic patient registration is unavailable.",
+        form: "The patient registration is unavailable.",
       });
+      setDuplicateReviewShown(false);
       setPhase("form");
     } finally {
       setLoading(false);
@@ -408,6 +647,7 @@ export function PatientRegistration() {
       return;
     }
 
+    setDuplicateReviewShown(false);
     void submitRegistration({});
   };
 
@@ -427,28 +667,54 @@ export function PatientRegistration() {
     setAssertedHospitalId("");
     setExactHospitalIdMatchFound(false);
     setSearched(false);
-    setSearchError(undefined);
+    setDuplicateOutcome("not_checked");
+    setSearchFieldErrors({});
+    setSearchServiceError(undefined);
     setForm({ ...EMPTY_FORM, estimatedAgeAsOf: getLagosDateKey() });
     setErrors({});
     setCandidates([]);
     setHasStrongCandidate(false);
+    setDuplicateReviewShown(false);
     setOverrideReason("");
     setOverrideError(undefined);
     setRegistered(null);
     setSubmissionKey(createSubmissionKey());
   };
 
+  const returnToSearch = () => {
+    setDuplicateReviewShown(false);
+    setSubmissionKey(createSubmissionKey());
+    setPhase("search");
+  };
+
+  const returnToDetails = () => {
+    setDuplicateReviewShown(false);
+    setSubmissionKey(createSubmissionKey());
+    setPhase("form");
+  };
+
   return (
     <div className={styles.stack}>
+      <RegistrationProgress
+        phase={phase}
+        duplicateReviewShown={duplicateReviewShown}
+        duplicateOutcome={duplicateOutcome}
+      />
+
       {phase === "search" ? (
         <section className={styles.panel} aria-labelledby="registration-stage">
           <div className={styles.panelHeader}>
-            <h2 id="registration-stage" className={styles.panelTitle}>
+            <h2
+              id="registration-stage"
+              className={styles.panelTitle}
+              ref={searchHeading}
+              tabIndex={-1}
+            >
               1. Search before registering
             </h2>
             <p className={styles.panelDescription}>
               Search for an existing patient first. A duplicate review is
-              required before a new synthetic record can be created.
+              required before a new record can be created.
             </p>
           </div>
           <div className={styles.panelBody}>
@@ -460,15 +726,27 @@ export function PatientRegistration() {
               onDateOfBirthChange={setSearchDateOfBirth}
               onSubmit={handleSearch}
               loading={searchLoading}
-              error={searchError}
+              error={searchFieldErrors.query}
+              dateOfBirthError={searchFieldErrors.dateOfBirth}
             />
+
+            {searchServiceError ? (
+              <div className={styles.errorState} role="alert">
+                <p className={styles.errorStateTitle}>Search unavailable</p>
+                <p>{searchServiceError}</p>
+              </div>
+            ) : null}
 
             <div className={styles.stack} aria-live="polite">
               {searchLoading ? (
-                <p className={styles.loading}>Searching synthetic records...</p>
+                <p className={styles.loading}>Searching patient records...</p>
               ) : null}
 
-              {!searchLoading && !searched ? (
+              {!searchLoading &&
+              !searched &&
+              !searchServiceError &&
+              !searchFieldErrors.query &&
+              !searchFieldErrors.dateOfBirth ? (
                 <p className={styles.empty}>
                   Complete a search to continue. If no existing patient
                   matches, you can start a new registration.
@@ -492,7 +770,7 @@ export function PatientRegistration() {
 
                   <PatientResultsTable
                     results={searchResults ?? []}
-                    caption="Synthetic duplicate-check results"
+                    caption="Duplicate-check results"
                     emptyMessage="No patients matched this search. Continue only if you are satisfied that this is a new patient."
                   />
 
@@ -510,7 +788,7 @@ export function PatientRegistration() {
                         className={`${styles.button} ${styles.primary}`}
                         onClick={continueToRegistration}
                       >
-                        None of these — continue registration
+                        None of these: continue registration
                       </button>
                     </div>
                   ) : null}
@@ -533,8 +811,8 @@ export function PatientRegistration() {
               2. Patient details
             </h2>
             <p className={styles.panelDescription}>
-              New records are created with identity status Pending in this
-              preview. Identity documents are not uploaded or verified.
+              Internal registration verification is completed by the authorized
+              Registry employee. Identity documents are not uploaded or verified.
             </p>
           </div>
 
@@ -546,9 +824,17 @@ export function PatientRegistration() {
               onSubmit={handleRegistrationSubmit}
               autoComplete="off"
               noValidate
+              aria-busy={loading}
             >
-              <fieldset className={styles.fieldset}>
-                <legend className={styles.legend}>Identity</legend>
+              <p className={styles.formNote}>
+                Fields marked <span className={styles.required}>*</span> are
+                required.
+              </p>
+
+              <div className={styles.formBody}>
+                <div className={styles.formFields}>
+                  <fieldset className={styles.fieldset}>
+                    <legend className={styles.legend}>Identity</legend>
                 <div className={styles.fieldGrid}>
                   <div className={styles.field}>
                     <label className={styles.label} htmlFor="field-familyName">
@@ -651,11 +937,14 @@ export function PatientRegistration() {
                     <FieldError field="sex" errors={errors} />
                   </div>
 
-                  <div className={`${styles.field} ${styles.full}`}>
-                    <span className={styles.label}>
+                  <fieldset
+                    className={`${styles.ageFieldset} ${styles.full}`}
+                    aria-describedby="field-ageMode-hint"
+                  >
+                    <legend className={styles.label}>
                       Date of birth or estimated age{" "}
                       <span className={styles.required}>*</span>
-                    </span>
+                    </legend>
                     <div className={styles.actions}>
                       <label>
                         <input
@@ -678,11 +967,11 @@ export function PatientRegistration() {
                         Estimated age
                       </label>
                     </div>
-                    <p className={styles.hint}>
+                    <p id="field-ageMode-hint" className={styles.hint}>
                       An estimated age is stored as an estimate with its as-of
                       date. It is never converted into an exact date of birth.
                     </p>
-                  </div>
+                  </fieldset>
 
                   {form.ageMode === "exact" ? (
                     <div className={styles.field}>
@@ -823,9 +1112,13 @@ export function PatientRegistration() {
                       maxLength={40}
                       autoComplete="off"
                       required
-                      {...errorAttributes(errors, "primaryPhone")}
+                      {...errorAttributes(
+                        errors,
+                        "primaryPhone",
+                        "field-primaryPhone-hint",
+                      )}
                     />
-                    <p className={styles.hint}>
+                    <p id="field-primaryPhone-hint" className={styles.hint}>
                       Use a Nigerian number with a leading 0 or +234, or a full
                       international number.
                     </p>
@@ -1068,6 +1361,21 @@ export function PatientRegistration() {
                   </div>
                 </div>
               </fieldset>
+                </div>
+
+                <aside
+                  className={styles.reviewPanel}
+                  aria-label="Pre-submit review"
+                  tabIndex={0}
+                >
+                  <details className={styles.reviewDetails} open>
+                    <summary className={styles.reviewSummaryToggle}>
+                      Check the details
+                    </summary>
+                    <RegistrationReviewSummary form={form} />
+                  </details>
+                </aside>
+              </div>
 
               <div className={styles.actions}>
                 <button
@@ -1075,12 +1383,12 @@ export function PatientRegistration() {
                   className={`${styles.button} ${styles.primary}`}
                   disabled={loading}
                 >
-                  {loading ? "Checking duplicates..." : "Review and register"}
+                  {loading ? "Checking duplicates..." : "Register patient"}
                 </button>
                 <button
                   type="button"
                   className={`${styles.button} ${styles.secondary}`}
-                  onClick={() => setPhase("search")}
+                  onClick={returnToSearch}
                   disabled={loading}
                 >
                   Back to search
@@ -1103,7 +1411,7 @@ export function PatientRegistration() {
               3. Review possible duplicates
             </h2>
             <p className={styles.panelDescription}>
-              The server found existing synthetic records with matching
+              The server found existing records with matching
               identity information. Review each candidate. Records are never
               merged automatically.
             </p>
@@ -1204,12 +1512,12 @@ export function PatientRegistration() {
                 >
                   {loading
                     ? "Checking duplicates..."
-                    : "None of these — register as a new patient"}
+                    : "None of these: register as a new patient"}
                 </button>
                 <button
                   type="button"
                   className={`${styles.button} ${styles.secondary}`}
-                  onClick={() => setPhase("form")}
+                  onClick={returnToDetails}
                   disabled={loading}
                 >
                   Back to details
@@ -1229,11 +1537,11 @@ export function PatientRegistration() {
               ref={successHeading}
               tabIndex={-1}
             >
-              Synthetic patient registered
+              Patient registered
             </h2>
             <p className={styles.panelDescription}>
-              The record exists in server memory only and will be lost when the
-              application restarts.
+              The record is stored in the hospital database and scoped by the
+              signed-in employee permissions.
             </p>
           </div>
           <div className={styles.panelBody}>
@@ -1245,8 +1553,7 @@ export function PatientRegistration() {
                 <p className={styles.successId}>{registered.hospitalId}</p>
               </div>
               <p>
-                This hospital ID is unique within the current preview process.
-                It is not a production identifier.
+                This hospital ID is unique and permanent for the patient record.
               </p>
               <div className={styles.bannerFlags}>
                 <IdentityStatusBadge status={registered.identityStatus} />

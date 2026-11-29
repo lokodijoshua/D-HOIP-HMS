@@ -1,6 +1,7 @@
 export type NavigationItem = {
   label: string;
   href?: string;
+  requiresAny?: string[];
 };
 
 export type NavigationGroup = {
@@ -16,18 +17,55 @@ export const navigationGroups: NavigationGroup[] = [
     items: [{ label: "Dashboard", href: "/" }],
   },
   {
-    label: "Patient records",
-    items: [{ label: "Patient directory", href: "/patients" }],
+    label: "Registry",
+    items: [
+      {
+        label: "Patient search",
+        href: "/patients",
+        requiresAny: ["patient.search", "patient.read"],
+      },
+      {
+        label: "Register patient",
+        href: "/patients/new",
+        requiresAny: ["patient.register"],
+      },
+    ],
   },
   {
     label: "Clinical",
-    planned: true,
     items: [
-      { label: "Encounters" },
-      { label: "Consultation" },
+      {
+        label: "Doctor workspace",
+        href: "/doctor",
+        requiresAny: ["encounter.read", "encounter.create", "encounter.read.all"],
+      },
       { label: "Nursing" },
       { label: "Emergency" },
       { label: "Ward" },
+    ],
+  },
+  {
+    label: "Administration",
+    items: [
+      {
+        label: "Departments",
+        href: "/departments",
+        requiresAny: [
+          "department.manage",
+          "department.create",
+          "department.admin.all",
+          "system.admin",
+        ],
+      },
+      {
+        label: "Staff provisioning",
+        href: "/staff",
+        requiresAny: ["employee.manage"],
+      },
+      {
+        label: "Roles and permissions",
+        requiresAny: ["role.manage"],
+      },
     ],
   },
   {
@@ -54,9 +92,20 @@ export const navigationGroups: NavigationGroup[] = [
       { label: "Ophthalmology" },
     ],
   },
-  {
-    label: "Administration",
-    planned: true,
-    items: [{ label: "Department configuration" }],
-  },
 ];
+
+export function visibleNavigationGroups(
+  permissionKeys: readonly string[],
+): NavigationGroup[] {
+  return navigationGroups
+    .filter((group) => !group.planned)
+    .map((group) => ({
+      ...group,
+      items: group.items.filter(
+        (item) =>
+          !item.requiresAny ||
+          item.requiresAny.some((permission) => permissionKeys.includes(permission)),
+      ),
+    }))
+    .filter((group) => group.items.length > 0);
+}

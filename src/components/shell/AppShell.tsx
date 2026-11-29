@@ -11,8 +11,10 @@ const DESKTOP_MEDIA_QUERY = "(min-width: 1024px)";
 
 export function AppShell({
   children,
+  permissionKeys,
 }: Readonly<{
   children: React.ReactNode;
+  permissionKeys: string[];
 }>) {
   const navigationDialog = useRef<HTMLDialogElement>(null);
   const mainContent = useRef<HTMLElement>(null);
@@ -71,7 +73,7 @@ export function AppShell({
 
       <div className={styles.body}>
         <aside className={styles.desktopSidebar}>
-          <Sidebar />
+          <Sidebar permissionKeys={permissionKeys} />
         </aside>
 
         <div className={styles.workspace}>
@@ -109,7 +111,7 @@ export function AppShell({
             <CloseIcon />
           </button>
         </div>
-        <Sidebar onNavigate={closeNavigation} />
+        <Sidebar onNavigate={closeNavigation} permissionKeys={permissionKeys} />
       </dialog>
     </div>
   );

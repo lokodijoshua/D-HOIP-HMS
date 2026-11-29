@@ -5,9 +5,16 @@ import type {
   RegisterPatientOptions,
   SearchPatientsActionResult,
 } from "../domain/types";
-import { parseSearchPatientsInput } from "../domain/validation";
-import { assertPatientPreviewEnabled } from "./preview-guard";
-import { getPatientRegistryService } from "./service";
+import { isUuid } from "../domain/normalization";
+import {
+  parsePatientContactUpdateInput,
+  parseSearchPatientsInput,
+} from "../domain/validation";
+import { PERMISSIONS } from "@/server/auth/permissions";
+import { requirePermission } from "@/server/auth/staff";
+import { revalidatePath } from "next/cache";
+import { getPatientRegistryAccess } from "./access";
+
 
 function parseRegisterOptions(value: unknown): RegisterPatientOptions {
   const record =
@@ -39,26 +46,113 @@ function parseRegisterOptions(value: unknown): RegisterPatientOptions {
 export async function searchPatientsAction(
   input: unknown,
 ): Promise<SearchPatientsActionResult> {
-  assertPatientPreviewEnabled();
-
   const parsed = parseSearchPatientsInput(input);
   if (!parsed.ok) {
     return { status: "invalid", errors: parsed.errors };
   }
 
-  return { status: "ok", ...getPatientRegistryService().search(parsed.value) };
+  const { service } = await getPatientRegistryAccess(
+    PERMISSIONS.patientSearch,
+  );
+  const result = await service.search(parsed.value);
+  return { status: "ok", ...result };
+}
+
+export async function updatePatientAction(
+  patientId: unknown,
+  input: unknown,
+): Promise<
+  | { status: "ok"; patient: { id: string; hospitalId: string } }
+  | { status: "invalid"; errors: Record<string, string> }
+  | { status: "denied"; message: string }
+  | { status: "not_found" }
+> {
+  const id = typeof patientId === "string" ? patientId.trim() : "";
+  if (!isUuid(id)) {
+    return { status: "invalid", errors: { patient: "Select a valid patient." } };
+  }
+  const parsed = parsePatientContactUpdateInput(input);
+  if (!parsed.ok) {
+    return { status: "invalid", errors: parsed.errors };
+  }
+  let access;
+  try {
+    access = await getPatientRegistryAccess(PERMISSIONS.patientUpdate);
+  } catch {
+    return {
+      status: "denied",
+      message: "You do not have permission to update patient details.",
+    };
+  }
+  const patient = await access.service.updateContact(id, parsed.value);
+  if (!patient) {
+    return { status: "not_found" };
+  }
+  revalidatePath(`/patients/${id}`);
+  return {
+    status: "ok",
+    patient: { id: patient.id, hospitalId: patient.hospitalId },
+  };
+}
+
+export async function verifyPatientIdentityAction(
+  patientId: unknown,
+): Promise<
+  | { status: "ok" }
+  | { status: "invalid"; errors: Record<string, string> }
+  | { status: "denied"; message: string }
+  | { status: "not_found" }
+> {
+  const id = typeof patientId === "string" ? patientId.trim() : "";
+  if (!isUuid(id)) {
+    return { status: "invalid", errors: { patient: "Select a valid patient." } };
+  }
+  let access;
+  try {
+    access = await getPatientRegistryAccess(PERMISSIONS.patientUpdate);
+  } catch {
+    return {
+      status: "denied",
+      message: "You do not have permission to verify patient registration.",
+    };
+  }
+  const patient = await access.service.verifyIdentity(id);
+  if (!patient) {
+    return { status: "not_found" };
+  }
+  revalidatePath(`/patients/${id}`);
+  return { status: "ok" };
 }
 
 export async function registerPatientAction(
   input: unknown,
   options: unknown,
 ): Promise<RegisterPatientActionResult> {
-  assertPatientPreviewEnabled();
+  const parsedOptions = parseRegisterOptions(options);
+  if (!parsedOptions.submissionKey) {
+    return {
+      status: "invalid",
+      errors: {
+        submissionKey:
+          "A submission key is required to protect against duplicate registration.",
+      },
+    };
+  }
 
-  const result = getPatientRegistryService().register(
-    input,
-    parseRegisterOptions(options),
-  );
+  const access = await getPatientRegistryAccess(PERMISSIONS.patientRegister);
+
+  if (
+    parsedOptions.duplicateReviewAcknowledged &&
+    parsedOptions.overrideReason?.trim()
+  ) {
+    requirePermission(access.employee, PERMISSIONS.patientDuplicateOverride);
+  }
+
+  const result = await access.service.register(input, parsedOptions);
+
+  if (result.status === "duplicate_review") {
+    requirePermission(access.employee, PERMISSIONS.patientDuplicateReview);
+  }
 
   if (result.status === "registered") {
     return {

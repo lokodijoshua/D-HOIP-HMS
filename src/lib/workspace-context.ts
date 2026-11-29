@@ -6,25 +6,40 @@ export type WorkspaceContext = {
 
 export const defaultWorkspaceContext: WorkspaceContext = {
   title: "Workspace",
-  breadcrumb: "Foundation preview",
-  environment: "UI foundation",
+  breadcrumb: "D-HOIP",
+  environment: "V1.0",
 };
 
 export const workspaceContextByPath: Record<string, WorkspaceContext> = {
   "/": {
     title: "Hospital overview",
     breadcrumb: "Operations / Overview",
-    environment: "UI foundation",
+    environment: "V1.0",
   },
   "/patients": {
-    title: "Patient directory",
-    breadcrumb: "Patient records / Registry",
-    environment: "Registry preview",
+    title: "Patient search",
+    breadcrumb: "Registry / Patient search",
+    environment: "Registry",
   },
   "/patients/new": {
     title: "Register patient",
-    breadcrumb: "Patient records / Registration",
-    environment: "Registry preview",
+    breadcrumb: "Registry / Registration",
+    environment: "Registry",
+  },
+  "/doctor": {
+    title: "Doctor workspace",
+    breadcrumb: "Clinical / Doctor",
+    environment: "Clinical",
+  },
+  "/staff": {
+    title: "Staff provisioning",
+    breadcrumb: "Administration / Staff",
+    environment: "Administration",
+  },
+  "/departments": {
+    title: "Departments",
+    breadcrumb: "Administration / Departments",
+    environment: "Administration",
   },
 };
 
@@ -40,8 +55,22 @@ export function getWorkspaceContext(pathname: string): WorkspaceContext {
   if (/^\/patients\/[^/]+$/.test(normalized)) {
     return {
       title: "Patient record",
-      breadcrumb: "Patient records / Patient record",
-      environment: "Registry preview",
+      breadcrumb: "Registry / Patient record",
+      environment: "Registry",
+    };
+  }
+  if (/^\/doctor\/patients\/[^/]+$/.test(normalized)) {
+    return {
+      title: "Clinical workspace",
+      breadcrumb: "Clinical / Patient workspace",
+      environment: "Clinical",
+    };
+  }
+  if (/^\/departments\/[^/]+$/.test(normalized)) {
+    return {
+      title: "Department",
+      breadcrumb: "Administration / Department",
+      environment: "Administration",
     };
   }
 
