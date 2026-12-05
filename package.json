@@ -4,15 +4,24 @@
   "private": true,
   "scripts": {
     "dev": "next dev",
-    "build": "next build",
+    "prebuild": "node scripts/stage-wasm-swc.mjs",
+    "build": "next build --webpack",
     "start": "next start",
     "test": "vitest run",
     "test:e2e": "playwright test",
     "typecheck": "tsc --noEmit",
+    "verify:production-env": "node scripts/production-env.mjs",
+    "test:production-env": "node --test scripts/production-env.test.mjs",
+    "test:wasm-stage": "node --test scripts/stage-wasm-swc.test.mjs",
     "db:generate": "drizzle-kit generate",
     "db:migrate": "node scripts/db/migrate.mjs --apply",
     "db:migrate:status": "node scripts/db/migrate.mjs --status",
     "db:migrate:test": "node --test scripts/db/migration-policy.test.mjs",
+    "maintenance:test": "node --test scripts/maintenance/relink-core.test.mjs",
+    "maintenance:preflight": "node scripts/maintenance/production-clerk-relink.mjs --preflight",
+    "maintenance:status": "node scripts/maintenance/production-clerk-relink.mjs --status",
+    "maintenance:verify": "node scripts/maintenance/production-clerk-relink.mjs --verify",
+    "maintenance:reconcile": "node scripts/maintenance/production-clerk-relink.mjs --reconcile",
     "bootstrap:admin": "node scripts/bootstrap-admin.mjs"
   },
   "engines": {
@@ -20,6 +29,7 @@
   },
   "dependencies": {
     "@clerk/nextjs": "7.10.6",
+    "@next/swc-wasm-nodejs": "16.4.6",
     "drizzle-orm": "0.45.4",
     "next": "16.4.6",
     "postgres": "4.1.1",
