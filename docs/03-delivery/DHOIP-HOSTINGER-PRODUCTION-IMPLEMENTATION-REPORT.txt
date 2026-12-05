@@ -459,6 +459,11 @@ the verified Clerk user ID and RLS.
 H-1/H-2/H-3 remediation, including owner pinning, immutable baseline, append-only
 audit, no runtime grants, reference integrity, and TLS gating.
 [PASS] No RLS weakening or runtime-role privilege escalation was introduced.
+[PASS] npm audit --omit=dev: 0 production vulnerabilities.
+[RESIDUAL] npm audit (all): 4 moderate advisories, all dev-only through
+drizzle-kit -> @esbuild-kit/* -> esbuild. There is no production runtime
+exposure. The suggested fix is a breaking drizzle-kit downgrade and was not
+applied blindly; track an upstream compatible release.
 [RESIDUAL] Platform BYPASSRLS/superuser roles can bypass RLS; this is an
 accepted platform trust boundary.
 [RESIDUAL] The audit-DDL application route still needs an approved
@@ -489,6 +494,9 @@ CAN BE COMPLETED INCREMENTALLY AFTER FIRST SAFE LAUNCH:
 - Operator-provenance verification after the first controlled maintenance
   operation.
 - Longer-term audit viewing UI.
+- Upgrade drizzle-kit when a compatible non-breaking fix is available for the
+  4 dev-only moderate advisories. The current audit suggestion is a breaking
+  downgrade and was not applied.
 
 No security, authorization, patient-data, or financial-integrity requirement is
 classified as deferrable.
