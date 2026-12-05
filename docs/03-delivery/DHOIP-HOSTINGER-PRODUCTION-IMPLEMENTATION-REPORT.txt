@@ -7,6 +7,8 @@ Branch: feature/hostinger-production-readiness
 Implementation commits:
 - ed6a9f9287c7ba323e1a600c8ce7d380c76287e8
 - 8a9fcb344c69b314572cb55113f6139e3113daf6
+- e605033a072e2263dbce8a7ede3064af7e0be55d
+  docs: add Hostinger production implementation report
 Pull request:
 - GitHub CLI (`gh`) is not installed in this environment, so no PR object was
   opened programmatically.
@@ -428,7 +430,10 @@ Commits:
   feat: make Hostinger build use webpack and WASM SWC
 - 8a9fcb344c69b314572cb55113f6139e3113daf6
   feat: include audited production administrator relink tooling
-- The commit that adds this report is the latest commit on the branch.
+- e605033a072e2263dbce8a7ede3064af7e0be55d
+  docs: add Hostinger production implementation report
+- A small follow-up docs commit records the implementation report commit; the
+  latest branch head is visible on the PR page.
 
 PR preparation:
 - gh CLI is not installed, so the PR object was not created programmatically.
