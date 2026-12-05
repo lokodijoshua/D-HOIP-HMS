@@ -1,4 +1,4 @@
-import type { MetricTone } from "@/lib/demo-data";
+type MetricTone = "teal" | "slate" | "amber" | "crimson";
 import styles from "./StatCard.module.css";
 
 export function StatCard({

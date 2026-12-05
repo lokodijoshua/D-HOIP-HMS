@@ -4,7 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import {
-  navigationGroups,
+  visibleNavigationGroups,
   type NavigationItem,
 } from "@/lib/navigation";
 import styles from "./Sidebar.module.css";
@@ -47,8 +47,10 @@ function getActiveItem(
 
 export function Sidebar({
   onNavigate,
+  permissionKeys,
 }: Readonly<{
   onNavigate?: () => void;
+  permissionKeys: string[];
 }>) {
   const pathname = usePathname();
   const navRef = useRef<HTMLElement>(null);
@@ -56,7 +58,8 @@ export function Sidebar({
     scrollable: false,
     atBottom: true,
   });
-  const navigationLinks = navigationGroups.flatMap((group) =>
+  const visibleGroups = visibleNavigationGroups(permissionKeys);
+  const navigationLinks = visibleGroups.flatMap((group) =>
     group.items.filter(
       (item): item is NavigationLink => item.href !== undefined,
     ),
@@ -103,7 +106,7 @@ export function Sidebar({
       </div>
 
       <nav className={styles.nav} aria-label="Primary" ref={navRef}>
-        {navigationGroups.map((group) => (
+        {visibleGroups.map((group) => (
           <div key={group.label} className={styles.group}>
             <div className={styles.groupHeader}>
               <p className={styles.groupLabel}>{group.label}</p>
@@ -164,9 +167,9 @@ export function Sidebar({
       <div className={styles.footer}>
         <span className={styles.footerDot} aria-hidden="true" />
         <div>
-          <p className={styles.footerTitle}>Foundation preview</p>
+          <p className={styles.footerTitle}>D-HOIP V1.0</p>
           <p className={styles.footerText}>
-            No production data or security controls.
+            Database-backed hospital operations.
           </p>
         </div>
       </div>

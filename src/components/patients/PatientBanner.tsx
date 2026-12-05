@@ -33,7 +33,11 @@ export function PatientBanner({
 
       <div className={styles.bannerFlags}>
         <IdentityStatusBadge status={patient.identityStatus} />
-        <span className={styles.hint}>Synthetic patient record</span>
+        <span className={styles.hint}>
+          {patient.registration.source === "database"
+            ? "Hospital database record"
+            : "Non-operational record"}
+        </span>
       </div>
     </section>
   );

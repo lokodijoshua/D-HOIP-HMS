@@ -1,0 +1,264 @@
+DHOIP-PRODUCTION-CUTOVER-REMEDIATION-IMPLEMENTATION
+===================================================
+
+Authorization: REPOSITORY-LEVEL ENGINEERING
+Relink execution: NOT PERFORMED
+Production database connection: NONE
+Production DDL/migration application: NONE
+Production role/grant/RLS/Clerk/Vercel/Hostinger change: NONE
+
+1. IMPLEMENTATION SUMMARY
+-------------------------
+
+A gated, auditable Production Clerk identity relink tool was implemented and
+tested at the repository level. The identity change itself was not executed.
+
+The implementation adds:
+- a prepared append-only maintenance audit store and constrained append
+  function (DDL not applied);
+- a pure validation/redaction/state library with unit tests;
+- a rewritten maintenance CLI with --status, --preflight, --apply, --verify and
+  --reconcile modes;
+- atomic database audit for the preferred path;
+- external execution-state tracking and reconciliation;
+- immutable approved before-state hash enforcement;
+- certificate-verified TLS gating;
+- maintenance-principal, non-superuser, BYPASSRLS-acceptance and privilege
+  assertions;
+- post-commit verification as a separate append-only event;
+- operational runbook and recovery/rollback instructions.
+
+2. FILES CREATED OR MODIFIED
+----------------------------
+
+CREATED:
+- database/11-maintenance-audit/01-maintenance-audit.sql
+  lines=358
+  sha256=400E9E088B699B5B7AABA5D6F03CB98353FA0065BBE9E72D7ED0D145B87DA6F3
+- database/11-maintenance-audit/README.md
+  lines=66
+  sha256=4897B5CED59F54B7BC14867BD7B5308A000B41490F63E94369197526ACB27E46
+- scripts/maintenance/relink-core.mjs
+  lines=451
+  sha256=52E36924989779E5E2CA0B85FAD29432680775D806814194AFF1349D389CA3B4
+- scripts/maintenance/relink-core.test.mjs
+  lines=392
+  sha256=16B13AFD58B9C161A2818016F19488CAF8E9D9DDD952E55F15F074A515B9EF37
+- scripts/maintenance/README.md
+  lines=81
+  sha256=877570D904AAE901C0CA650AC4849E96598F96A148AD7F04E2E3AE984D58DABB
+- docs/03-delivery/PRODUCTION_CLERK_IDENTITY_RELINK_RUNBOOK.md
+  lines=175
+  sha256=6B6EE2139BF3366F3A7050A691C0BB6B49E4FF1531BAF310BF5CABF45819EE9B
+- docs/03-delivery/DHOIP-ECC-ACTIVATION-AND-CAPABILITY-REPORT.txt
+- docs/03-delivery/DHOIP-PRODUCTION-CUTOVER-REMAINING-BLOCKERS-INVESTIGATION.txt
+- docs/03-delivery/DHOIP-PRODUCTION-CUTOVER-REMEDIATION-IMPLEMENTATION.txt
+- docs/03-delivery/DHOIP-PRODUCTION-CUTOVER-SECURITY-REVIEW.txt
+- docs/03-delivery/DHOIP-PRODUCTION-CUTOVER-READINESS.txt
+
+MODIFIED:
+- scripts/maintenance/production-clerk-relink.mjs (rewritten)
+  lines=1431
+  sha256=15B403280F7129C2CD0742B24020005E82CDD1326A97F5C3F5A6E9D2F2A2C7E0
+- package.json
+  added scripts:
+  maintenance:test, maintenance:preflight, maintenance:status,
+  maintenance:verify, maintenance:reconcile
+
+NOT MODIFIED:
+- No application source under src/.
+- No Drizzle migration, journal, snapshot, or approval manifest.
+- No environment file.
+- No existing governance or delivery report content (only new files added).
+
+3. WHAT EACH COMPONENT DOES
+---------------------------
+
+database/11-maintenance-audit/01-maintenance-audit.sql
+- Creates dhoip.maintenance_audit_events, owner dhoip_owner.
+- FORCE RLS with a single permissive ALL policy to dhoip_owner.
+- No privileges for anon, authenticated, dhoip_app, or service_role.
+- UPDATE/DELETE and TRUNCATE blocked by trigger.
+- Reference-integrity trigger enforces support-event -> matching primary event.
+- SECURITY DEFINER append function derives session_user/current_user inside the
+  database, fixes search_path, and is owned by dhoip_owner.
+- postgres receives only SELECT and EXECUTE, not table write privileges.
+- Execution-source and hash/event/result/operator-status constraints.
+- Ownership and trigger guard raises if the applied state is wrong.
+- NOT APPLIED. Requires a separately approved owner-capable migration.
+
+scripts/maintenance/relink-core.mjs
+- Pure functions: Clerk ID validation, SHA-256 validation, placeholder and
+  sensitive-value rejection, redaction, safe error shaping, baseline invariants,
+  before/after protection, apply validation, audit-event shape validation,
+  execution-state machine, audit capability classification, input validation,
+  external-record construction and transitions.
+- No database access and no secrets.
+
+scripts/maintenance/production-clerk-relink.mjs
+- --status: read-only state and audit summary.
+- --preflight: read-only prerequisite, baseline, collision, audit-compliance,
+  principal, privilege, TLS and gate checks.
+- --apply: gated transaction; refuses without execution authorization, atomic
+  audit (or explicit fallback), secure TLS, approved principal, accepted
+  BYPASSRLS, and required privileges.
+- --verify: re-runs post-commit verification against the external record.
+- --reconcile: determines the authoritative outcome after an uncertain run and
+  appends the missing verification event when safe.
+- Writes an external execution record outside the repository; contains
+  references, hashes and status only.
+
+4. DATABASE PRIVILEGE REQUIREMENTS
+----------------------------------
+
+For the direct postgres maintenance route:
+- UPDATE on dhoip.employees.
+- UPDATE on dhoip.employee_roles and dhoip.employee_departments (table locks).
+- SELECT on dhoip.employees, employee_roles, employee_departments, roles,
+  permissions, and role_permissions.
+- SELECT on dhoip.maintenance_audit_events.
+- EXECUTE on dhoip.append_maintenance_audit_event(...).
+- INSERT/UPDATE/DELETE on the audit table: NOT granted and asserted absent.
+- superuser: NOT permitted (asserted).
+- BYPASSRLS: present on current postgres; requires explicit
+  DHOIP_ACCEPT_BYPASSRLS=yes.
+- CREATE on schema dhoip and SET ROLE dhoip_owner: NOT required for the direct
+  route.
+
+For the preferred owner-capable execution path:
+- The migration process must be able to create objects owned by dhoip_owner.
+- The maintenance transaction can run as dhoip_owner, which satisfies the owner
+  policy and owns the append function.
+- The postgres SELECT/EXECUTE grants can be removed in that deployment.
+
+5. AUTOMATED TESTS EXECUTED AND RESULTS
+---------------------------------------
+
+[PASS] npm run maintenance:test
+- 17 tests, 17 passed, 0 failed.
+- Covers: Clerk ID shape, SHA-256 shape, placeholder rejection, redaction of
+  Clerk/org/session/secret/email/JWT/connection-string values, sensitive-value
+  rejection in references, fail-closed missing inputs, immutable approved hash,
+  TLS requirement, baseline role/permission/department invariants, coherent
+  apply acceptance, protected-state drift rejection, audit-event shapes,
+  execution-state transitions, audit capability compliance, overall result, and
+  external-record content/transitions.
+
+[PASS] npm run db:migrate:test
+- 4 tests, 4 passed, 0 failed (existing migration policy tests unaffected).
+
+[PASS] npm run typecheck
+- tsc --noEmit completed with no errors.
+
+[PASS] npm test
+- 15 test files passed, 7 skipped.
+- 90 tests passed, 39 skipped (live/database tests requiring explicit test
+  environment variables), 0 failed.
+
+[PASS] node --check
+- scripts/maintenance/relink-core.mjs and
+  scripts/maintenance/production-clerk-relink.mjs parse cleanly.
+
+[PASS] fail-closed preflight
+- With database variables cleared, --preflight exits 1, opens no connection,
+  reports the failed checks, and prints no Clerk ID, email, secret, or raw
+  response.
+
+[NOT RUN] Any test that requires a live database. This task did not open a
+database connection and did not apply the prepared DDL.
+
+6. INDEPENDENT ECC REVIEW
+-------------------------
+
+[PASS] security-reviewer, full review:
+- Initially found H-1 (overridable baseline), H-2 (owner not pinned), H-3
+  (shallow atomic-capability proof), and MEDIUM transport/input/identity issues.
+- All H-1/H-2 and MEDIUM items were remediated; H-3 was substantially improved.
+
+[PASS] security-reviewer, H-3 closure:
+- Confirmed policy roles, PUBLIC grants, principal write privileges, function
+  arity, owner/FORCE RLS/triggers/SECURITY DEFINER/search_path/runtime grants.
+- H-3 PASS. No new CRITICAL/HIGH findings.
+
+[PASS] code-reviewer, SQL/code review:
+- Confirmed the 15-argument signature consistency across CREATE, ALTER, REVOKE,
+  GRANT and the JS call.
+- Confirmed PostgreSQL 17 syntax plausibility for triggers, DO blocks,
+  aclexplode, partial indexes, and the self-FK.
+- No blocking mismatch.
+
+[NO OUTPUT] database-reviewer:
+- Invoked twice and returned no review text. This is disclosed rather than
+  concealed; the SQL was covered by the code-reviewer and security-reviewer
+  passes and by manual schema comparison.
+
+7. SECURITY IMPLICATIONS
+------------------------
+
+Positive:
+- The identity update and primary audit row share one transaction. Audit failure
+  rolls back the update.
+- The audit store is append-only, owner-owned, FORCE RLS, and inaccessible to
+  runtime application roles.
+- The maintenance principal cannot directly write the audit table; it can only
+  call the constrained append function.
+- Support events cannot reference an unrelated or mismatched primary event.
+- The approved before-state hash cannot be overridden.
+- Reference values containing secrets/PII are rejected.
+- Errors are redacted; no Clerk ID, email, secret, authorization header, or raw
+  response is printed.
+- TLS requires certificate verification (verify-full/verify-ca) for apply.
+- Superuser and unexpected principals are rejected; BYPASSRLS requires explicit
+  acceptance.
+- Post-commit verification checks role attributes and FORCE RLS preservation.
+
+Residual risks:
+- Platform roles with BYPASSRLS/superuser can bypass RLS; this is an accepted
+  platform trust boundary.
+- The external execution record is mutable plaintext outside the repository; the
+  database-atomic event is authoritative.
+- Role/permission definition tables cannot be explicitly locked with SELECT-only
+  privileges; SERIALIZABLE + re-read + maintenance window is the mitigation.
+- Operator provenance stays pending_external_log_verification until a separate
+  external review inserts or records the verified provenance event.
+- The prepared DDL has not been applied or executed against a database, so its
+  live behavior is not yet proven in production.
+
+8. ECC AGENTS AND CAPABILITIES USED
+-----------------------------------
+
+- security-reviewer (two remediation rounds and one closure verification)
+- code-reviewer (SQL/code review)
+- database-reviewer (attempted; no output)
+- security-review, tdd-workflow, coding-standards, backend-patterns,
+  verification-loop skills and guidance
+
+9. OUTSTANDING EXTERNAL OPERATIONAL REQUIREMENTS
+------------------------------------------------
+
+1. Apply database/11-maintenance-audit/01-maintenance-audit.sql through an
+   approved owner-capable migration process; verify ownership, FORCE RLS,
+   policy, triggers, grants, and function properties.
+2. Establish and independently verify the current Supabase backup/PITR recovery
+   point; record the reference.
+3. Provide genuine approval, operator, and recovery-point references.
+4. Configure PGSSLMODE=verify-full with the project CA; set the approved
+   maintenance principal and DHOIP_ACCEPT_BYPASSRLS=yes for the direct route.
+5. Approve the maintenance window and second-person review.
+6. Separately authorize execution with DHOIP_EXECUTION_AUTHORIZED=yes.
+7. After execution, independently verify operator provenance and record it.
+8. Decide the Vercel Development administrator access tradeoff.
+
+10. OPERATIONS DELIBERATELY NOT PERFORMED
+------------------------------------------
+
+- No administrator relink.
+- No production employee update.
+- No database connection in this task.
+- No DDL, migration, GRANT, REVOKE, SET ROLE, role, membership, or RLS change.
+- No Clerk configuration or account change.
+- No Vercel or Hostinger deployment or configuration change.
+- No Supabase reset, restore, or replacement.
+- No Git commit, push, reset, clean, stash, checkout, or discard.
+- No environment-file or secret change.
+- No raw Clerk ID, email, secret, authorization header, or API response printed.

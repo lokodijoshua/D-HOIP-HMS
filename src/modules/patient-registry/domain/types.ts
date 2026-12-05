@@ -87,7 +87,7 @@ export type DuplicateReviewMetadata = {
 export type PatientRegistrationMetadata = {
   registeredAt: string;
   registeredBy: string;
-  source: "synthetic-preview";
+  source: "synthetic-preview" | "database";
   duplicateReview: DuplicateReviewMetadata | null;
 };
 
@@ -112,6 +112,20 @@ export type PatientAuditEvent = {
 
 export type PatientProfile = PatientRecord & {
   auditEvents: PatientAuditEvent[];
+};
+
+export type UpdatePatientContactInput = {
+  primaryPhone: string;
+  secondaryPhone: string;
+  email: string;
+  addressLine1: string;
+  addressLine2: string;
+  city: string;
+  state: string;
+  postalCode: string;
+  nextOfKinFullName: string;
+  nextOfKinRelationship: string;
+  nextOfKinPhone: string;
 };
 
 export type PatientSummary = {

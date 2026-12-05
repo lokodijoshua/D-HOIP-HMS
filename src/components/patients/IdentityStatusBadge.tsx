@@ -7,7 +7,7 @@ export function IdentityStatusBadge({
   status: IdentityVerificationStatus;
 }>) {
   return status === "verified" ? (
-    <StatusBadge label="Verified" tone="positive" />
+    <StatusBadge label="Registration verified" tone="positive" />
   ) : (
     <StatusBadge label="Pending verification" tone="warning" />
   );

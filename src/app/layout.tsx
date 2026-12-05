@@ -1,4 +1,6 @@
 import type { Metadata, Viewport } from "next";
+import { ClerkProvider } from "@clerk/nextjs";
+import { isClerkConfigured } from "@/server/auth/clerk-config";
 import "./globals.css";
 
 export const metadata: Metadata = {
@@ -7,7 +9,7 @@ export const metadata: Metadata = {
     template: "%s | D-HOIP",
   },
   description:
-    "Dare2Care Hospital Operating & Intelligence Platform foundation preview.",
+    "Dare2Care Hospital Operating & Intelligence Platform.",
   applicationName: "D-HOIP",
 };
 
@@ -22,9 +24,15 @@ export default function RootLayout({
 }: Readonly<{
   children: React.ReactNode;
 }>) {
-  return (
+  const content = (
     <html lang="en">
       <body>{children}</body>
     </html>
+  );
+
+  return isClerkConfigured() ? (
+    <ClerkProvider>{content}</ClerkProvider>
+  ) : (
+    content
   );
 }

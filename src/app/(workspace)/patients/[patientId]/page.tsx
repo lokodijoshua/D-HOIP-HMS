@@ -2,11 +2,15 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { PatientProfileView } from "@/components/patients/PatientProfileView";
-import { SyntheticNotice } from "@/components/patients/SyntheticNotice";
+import { VerifyPatientButton } from "@/components/patients/VerifyPatientButton";
+
 import styles from "@/components/patients/Patients.module.css";
 import { isUuid } from "@/modules/patient-registry/domain/normalization";
-import { isPatientPreviewEnabled } from "@/modules/patient-registry/server/preview-guard";
-import { getPatientRegistryService } from "@/modules/patient-registry/server/service";
+
+import { getPatientRegistryAccess } from "@/modules/patient-registry/server/access";
+import { listPatientEncounters } from "@/modules/clinical/server/service";
+import { hasPermission, StaffPermissionDeniedError } from "@/server/auth/staff";
+import { PERMISSIONS } from "@/server/auth/permissions";
 
 export const dynamic = "force-dynamic";
 
@@ -19,44 +23,62 @@ export default async function PatientRecordPage({
 }: Readonly<{
   params: Promise<{ patientId: string }>;
 }>) {
-  if (!isPatientPreviewEnabled()) {
-    notFound();
-  }
-
   const { patientId } = await params;
   if (!isUuid(patientId)) {
     notFound();
   }
 
-  const patient = getPatientRegistryService().getProfile(patientId);
+  const access = await getPatientRegistryAccess(PERMISSIONS.patientRead).catch(
+    (error) => {
+      if (error instanceof StaffPermissionDeniedError) {
+        notFound();
+      }
+      throw error;
+    },
+  );
+
+  const patient = await access.service.getProfile(patientId);
   if (!patient) {
     notFound();
   }
+
+  const encounters = await listPatientEncounters(patientId).catch(() => []);
+  const canUpdate = hasPermission(access.employee, PERMISSIONS.patientUpdate);
 
   return (
     <div className={styles.page}>
       <header className={styles.pageHeader}>
         <div>
-          <p className={styles.eyebrow}>Patient records / Patient record</p>
+          <p className={styles.eyebrow}>Registry / Patient record</p>
           <h1 className={styles.title}>Patient record</h1>
           <p className={styles.description}>
-            The canonical patient identity and registration provenance for this
-            synthetic record. Clinical encounters and financial activity are not
-            part of this milestone.
+            The canonical patient identity, registration provenance and
+            authorized encounter history. Clinical documentation remains in the
+            Doctor workspace.
           </p>
         </div>
         <div className={styles.headerActions}>
+          {patient.identityStatus === "pending" && canUpdate ? (
+            <VerifyPatientButton patientId={patient.id} />
+          ) : null}
+          {canUpdate ? (
+            <Link
+              className={`${styles.button} ${styles.primary}`}
+              href={`/patients/${patient.id}/edit`}
+            >
+              Update details
+            </Link>
+          ) : null}
           <Link
             className={`${styles.button} ${styles.secondary}`}
             href="/patients"
           >
-            Back to directory
+            Back to patient search
           </Link>
         </div>
       </header>
 
-      <SyntheticNotice />
-      <PatientProfileView patient={patient} />
+      <PatientProfileView patient={patient} encounters={encounters} />
     </div>
   );
 }

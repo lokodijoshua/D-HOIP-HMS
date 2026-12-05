@@ -1,13 +1,27 @@
 import { clerkMiddleware } from "@clerk/nextjs/server";
 import { NextResponse } from "next/server";
+import { isClerkConfigured } from "./server/auth/clerk-config";
 
-const clerkConfigured = Boolean(
-  process.env.NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY &&
-    process.env.CLERK_SECRET_KEY,
-);
+function isProtectedPath(pathname: string): boolean {
+  return (
+    pathname === "/" ||
+    pathname === "/patients" ||
+    pathname.startsWith("/patients/") ||
+    pathname === "/doctor" ||
+    pathname.startsWith("/doctor/") ||
+    pathname === "/departments" ||
+    pathname.startsWith("/departments/") ||
+    pathname === "/staff" ||
+    pathname.startsWith("/staff/")
+  );
+}
 
-export default clerkConfigured
-  ? clerkMiddleware()
+export default isClerkConfigured()
+  ? clerkMiddleware(async (auth, request) => {
+      if (isProtectedPath(request.nextUrl.pathname)) {
+        await auth.protect();
+      }
+    })
   : () => NextResponse.next();
 
 export const config = {

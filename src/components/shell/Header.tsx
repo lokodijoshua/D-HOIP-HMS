@@ -3,6 +3,7 @@
 import { usePathname } from "next/navigation";
 import { getWorkspaceContext } from "@/lib/workspace-context";
 import { MenuIcon } from "./Icons";
+import { UserMenu } from "@/components/auth/UserMenu";
 import styles from "./Header.module.css";
 
 export function Header({
@@ -47,7 +48,8 @@ export function Header({
             <span className={styles.dot} aria-hidden="true" />
             {context.environment ?? "UI foundation"}
           </span>
-          <span className={styles.demo}>Synthetic data</span>
+          <span className={styles.demo}>V1.0</span>
+          <UserMenu />
         </div>
       </div>
     </header>

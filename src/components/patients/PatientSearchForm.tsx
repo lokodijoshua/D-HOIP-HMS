@@ -12,6 +12,7 @@ export function PatientSearchForm({
   onSubmit,
   loading,
   error,
+  dateOfBirthError,
 }: Readonly<{
   idPrefix: string;
   query: string;
@@ -21,6 +22,7 @@ export function PatientSearchForm({
   onSubmit: (event: FormEvent<HTMLFormElement>) => void;
   loading: boolean;
   error?: string;
+  dateOfBirthError?: string;
 }>) {
   const queryId = `${idPrefix}-query`;
   const dobId = `${idPrefix}-dob`;
@@ -31,6 +33,8 @@ export function PatientSearchForm({
       onSubmit={onSubmit}
       autoComplete="off"
       aria-label="Patient search"
+      role="search"
+      aria-busy={loading}
     >
       <div className={styles.field}>
         <label className={styles.label} htmlFor={queryId}>
@@ -47,6 +51,7 @@ export function PatientSearchForm({
           maxLength={100}
           minLength={2}
           required={!dateOfBirth}
+          enterKeyHint="search"
           aria-describedby={
             error ? `${queryId}-hint ${queryId}-error` : `${queryId}-hint`
           }
@@ -75,7 +80,14 @@ export function PatientSearchForm({
           value={dateOfBirth}
           onChange={(event) => onDateOfBirthChange(event.target.value)}
           autoComplete="off"
+          aria-invalid={Boolean(dateOfBirthError)}
+          aria-describedby={dateOfBirthError ? `${dobId}-error` : undefined}
         />
+        {dateOfBirthError ? (
+          <p id={`${dobId}-error`} className={styles.error} role="alert">
+            {dateOfBirthError}
+          </p>
+        ) : null}
       </div>
 
       <div className={styles.actions}>
@@ -84,7 +96,7 @@ export function PatientSearchForm({
           className={`${styles.button} ${styles.primary}`}
           disabled={loading}
         >
-          {loading ? "Searching…" : "Search"}
+          {loading ? "Searching..." : "Search"}
         </button>
       </div>
     </form>

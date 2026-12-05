@@ -1,0 +1,129 @@
+DHOIP-ECC-ACTIVATION-AND-CAPABILITY-REPORT
+==========================================
+
+1. ACTIVATION RESULT
+--------------------
+
+ECC activation: PASS
+Activation mode: OpenCode project configuration loaded from the repository.
+No fallback to an ordinary, non-ECC investigation was used.
+
+2. ACTIVATION EVIDENCE
+----------------------
+
+[VERIFIED] Project ECC configuration exists and was loaded:
+- .opencode/opencode.json
+- .opencode/instructions/INSTRUCTIONS.md
+- .opencode/skills/ (327 skill directories)
+- .opencode/agents/ (19 agent files)
+- .opencode/commands/ (105 command files)
+- .opencode/ecc-install-state.json
+
+[VERIFIED] Compiled plugin payload is present:
+- .opencode/dist/index.js
+- .opencode/node_modules/@opencode-ai/plugin
+
+[VERIFIED] The session instructions supplied to this agent include the ECC
+INSTRUCTIONS.md and the ECC skills tdd-workflow, security-review,
+coding-standards, frontend-patterns, backend-patterns, api-design, e2e-testing,
+verification-loop, strategic-compact, eval-harness and frontend-slides.
+
+[VERIFIED] Local runtime used by the ECC tests and tooling:
+- Node.js v24.22.3
+- npm 11.19.1
+
+3. CAPABILITIES IDENTIFIED
+---------------------------
+
+Agents available and relevant:
+- security-reviewer
+- code-reviewer
+- database-reviewer
+- tdd-guide
+- build-error-resolver
+- architect
+- planner
+- e2e-runner
+- doc-updater
+- refactor-cleaner
+
+Commands available and relevant:
+- /plan, /tdd, /code-review, /security, /verify, /test-coverage,
+  /update-docs, /update-codemaps, /build-fix, /e2e
+
+Skills available and relevant:
+- security-review
+- tdd-workflow
+- coding-standards
+- backend-patterns
+- api-design
+- verification-loop
+- eval-harness
+- strategic-compact
+- e2e-testing
+
+4. CAPABILITIES ACTUALLY USED
+-----------------------------
+
+[USED] security-review skill and security-reviewer agent:
+- Full read-only security review of the implementation.
+- Session: ses_dba4ef94affen20vTYwqLBNTwQ.
+- Follow-up remediation verification:
+  ses_dba397bbaffe2fJirkhMLzAoh0.
+- Final H-3 closure verification:
+  ses_dba3298d4ffeCNnzWvgflkbmCJ.
+
+[USED] code-reviewer agent:
+- Independent SQL/code signature and PostgreSQL-syntax review.
+- Session: ses_dba2d51b2ffe7CO72VH30M6gzY.
+- Result: PASS with no blocking mismatch.
+
+[USED] tdd-workflow skill:
+- Applied its automated-test and coverage guidance to the maintenance core.
+- Added node:test coverage for validation, redaction, invariants, audit shapes,
+  state transitions, capability detection, and external-record content.
+- Note: the tests were authored while building a prepared security tool, not as
+  a strict RED-first product-feature cycle; no claim of a full TDD gate is made.
+
+[USED] coding-standards skill:
+- Immutable object updates, small focused functions, explicit error handling,
+  no hardcoded secrets.
+
+[USED] backend-patterns skill:
+- Repository/transaction structure, parameterized SQL, serializable transaction,
+  explicit locking, post-commit verification, cache-free deterministic checks.
+
+[USED] verification-loop skill:
+- Build/typecheck, lint-equivalent static checks, tests, security grep, and diff
+  intent review before reporting.
+
+[ATTEMPTED, NO OUTPUT] database-reviewer agent:
+- Invoked twice; returned no review text. To avoid silently substituting an
+  ordinary review, the SQL and transaction were independently reviewed by the
+  code-reviewer agent (PASS) and by the security-reviewer agent, and verified
+  manually against the repository schema.
+
+5. WHY ECC WAS APPROPRIATE
+--------------------------
+
+The task required a security-sensitive, database-mutating maintenance design
+with:
+- audit integrity,
+- RLS/privilege preservation,
+- concurrency control,
+- secret handling,
+- recovery/rollback planning,
+- automated tests,
+- independent review.
+
+ECC's security-review, tdd-workflow, coding-standards, backend-patterns,
+verification-loop and reviewer agents directly cover those areas. The prepared
+implementation could not have been safely produced by a report-only pass.
+
+6. ECC ACTIVATION CONCLUSION
+----------------------------
+
+ECC was active and used. Its configuration, compiled plugin, agents, commands,
+skills, reviewer subagents and verification guidance are evidenced above. The
+remaining production blockers are external authorization and operational facts,
+not a failure of ECC activation.

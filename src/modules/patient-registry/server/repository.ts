@@ -1,9 +1,21 @@
 import { createHospitalIdAllocator } from "../domain/hospital-id";
-import type {
-  IdentityVerificationStatus,
-  PatientAuditEvent,
-  PatientRecord,
-  PatientRegistrationMetadata,
+import {
+  formatPatientDateDisplay,
+  normalizeHospitalId,
+  normalizeNameForComparison,
+} from "../domain/normalization";
+import {
+  MAX_SEARCH_RESULTS,
+  type IdentityVerificationStatus,
+  type PatientAuditEvent,
+  type PatientProfile,
+  type PatientRecord,
+  type PatientRegistrationMetadata,
+  type PatientSummary,
+  type RegisterPatientInput,
+  type SearchPatientsInput,
+  type SearchPatientsResult,
+  type UpdatePatientContactInput,
 } from "../domain/types";
 
 type SeedPatient = {
@@ -195,12 +207,199 @@ function cloneAuditEvent(event: PatientAuditEvent): PatientAuditEvent {
   return structuredClone(event);
 }
 
-type IdempotencyRecord = {
+export type MaybePromise<T> = T | Promise<T>;
+
+export type IdempotencyRecord = {
   patientId: string;
   payloadFingerprint: string;
 };
 
-export class InMemoryPatientRepository {
+export interface PatientRepository {
+  readonly dataSource: "synthetic-preview" | "database";
+  readonly actorLabel: string;
+  readonly actorSubject: string;
+  search(input: SearchPatientsInput, now: Date): MaybePromise<SearchPatientsResult>;
+  findCandidatePatients(
+    input: RegisterPatientInput,
+    assertedHospitalId?: string,
+  ): MaybePromise<PatientRecord[]>;
+  findById(patientId: string): MaybePromise<PatientRecord | undefined>;
+  findByHospitalId(hospitalId: string): MaybePromise<PatientRecord | undefined>;
+  getProfile(patientId: string): MaybePromise<PatientProfile | null>;
+  allocateHospitalId(date: Date): MaybePromise<string>;
+  save(patient: PatientRecord): MaybePromise<void>;
+  updateContact(
+    patientId: string,
+    input: UpdatePatientContactInput,
+  ): MaybePromise<PatientRecord | undefined>;
+  verifyIdentity(patientId: string): MaybePromise<PatientRecord | undefined>;
+  appendAuditEvents(
+    patientId: string,
+    events: PatientAuditEvent[],
+  ): MaybePromise<void>;
+  getAuditEvents(patientId: string): MaybePromise<PatientAuditEvent[]>;
+  findIdempotentResult(
+    submissionKey: string,
+  ): MaybePromise<IdempotencyRecord | undefined>;
+  rememberIdempotentResult(
+    submissionKey: string,
+    patientId: string,
+    payloadFingerprint: string,
+  ): MaybePromise<void>;
+  lockSubmissionKey(submissionKey: string): MaybePromise<void>;
+  lockRegistrationIdentity(input: RegisterPatientInput): MaybePromise<void>;
+  transaction<T>(
+    operation: (repository: PatientRepository) => Promise<T> | T,
+  ): Promise<T>;
+}
+
+function toSummary(patient: PatientRecord, now: Date): PatientSummary {
+  return {
+    id: patient.id,
+    hospitalId: patient.hospitalId,
+    familyName: patient.identity.familyName,
+    givenName: patient.identity.givenName,
+    sex: patient.identity.sex,
+    dateOfBirthDisplay: formatPatientDateDisplay(patient.identity, now),
+    primaryPhone: patient.contact.primaryPhone,
+    identityStatus: patient.identityStatus,
+  };
+}
+
+function searchableNameParts(patient: PatientRecord): string[] {
+  return normalizeNameForComparison(
+    [
+      patient.identity.familyName,
+      patient.identity.givenName,
+      patient.identity.middleName,
+      patient.identity.preferredName,
+    ]
+      .filter(Boolean)
+      .join(" "),
+  )
+    .split(" ")
+    .filter(Boolean);
+}
+
+function matchesNameQuery(
+  patient: PatientRecord,
+  queryTokens: string[],
+): boolean {
+  if (queryTokens.length === 0) {
+    return false;
+  }
+
+  const nameParts = searchableNameParts(patient);
+  return queryTokens.every((token) =>
+    nameParts.some((part) => part.includes(token)),
+  );
+}
+
+function matchesDateOfBirth(
+  patient: PatientRecord,
+  dateOfBirth: string | undefined,
+): boolean {
+  return !dateOfBirth || patient.identity.dateOfBirth === dateOfBirth;
+}
+
+function searchInMemory(
+  patients: PatientRecord[],
+  input: SearchPatientsInput,
+  now: Date,
+): SearchPatientsResult {
+  const query = input.query.trim();
+  const hasDateFilter = Boolean(input.dateOfBirth);
+
+  if (!query && !hasDateFilter) {
+    return { results: [], capped: false };
+  }
+
+  if (query && query.length < 2) {
+    return { results: [], capped: false };
+  }
+
+  const exactHospitalId = normalizeHospitalId(query);
+  if (exactHospitalId) {
+    const patient = patients.find(
+      (candidate) => candidate.hospitalId === exactHospitalId,
+    );
+    return {
+      results:
+        patient && matchesDateOfBirth(patient, input.dateOfBirth)
+          ? [toSummary(patient, now)]
+          : [],
+      capped: false,
+    };
+  }
+
+  const normalizedQuery = normalizeNameForComparison(query);
+  const queryTokens = normalizedQuery.split(" ").filter(Boolean);
+  const queryDigits = query.replace(/\D/g, "");
+  const matches: PatientRecord[] = [];
+
+  for (const patient of patients) {
+    if (!matchesDateOfBirth(patient, input.dateOfBirth)) {
+      continue;
+    }
+
+    if (!query) {
+      matches.push(patient);
+      continue;
+    }
+
+    const nameMatch = matchesNameQuery(patient, queryTokens);
+    const phoneMatch =
+      queryDigits.length >= 4 &&
+      [patient.contact.primaryPhone, patient.contact.secondaryPhone].some(
+        (phone) => phone.replace(/\D/g, "").includes(queryDigits),
+      );
+    const hospitalIdMatch =
+      query.toUpperCase().includes("D2C") &&
+      patient.hospitalId.includes(query.toUpperCase());
+
+    if (nameMatch || phoneMatch || hospitalIdMatch) {
+      matches.push(patient);
+    }
+  }
+
+  const firstQueryToken = queryTokens[0] ?? "";
+
+  matches.sort((left, right) => {
+    const leftPrefix = firstQueryToken
+      ? searchableNameParts(left).some((part) =>
+          part.startsWith(firstQueryToken),
+        )
+        ? 0
+        : 1
+      : 1;
+    const rightPrefix = firstQueryToken
+      ? searchableNameParts(right).some((part) =>
+          part.startsWith(firstQueryToken),
+        )
+        ? 0
+        : 1
+      : 1;
+
+    return (
+      leftPrefix - rightPrefix ||
+      left.identity.familyName.localeCompare(right.identity.familyName) ||
+      left.identity.givenName.localeCompare(right.identity.givenName) ||
+      left.hospitalId.localeCompare(right.hospitalId)
+    );
+  });
+
+  return {
+    results: matches
+      .slice(0, MAX_SEARCH_RESULTS)
+      .map((patient) => toSummary(patient, now)),
+    capped: matches.length > MAX_SEARCH_RESULTS,
+  };
+}
+
+export class InMemoryPatientRepository implements PatientRepository {
+  readonly dataSource = "synthetic-preview" as const;
+  readonly actorLabel = "Synthetic Registrar";
+  readonly actorSubject = "development:patient-registry";
   private readonly patients = new Map<string, PatientRecord>();
   private readonly auditEvents = new Map<string, PatientAuditEvent[]>();
   private readonly idempotency = new Map<string, IdempotencyRecord>();
@@ -285,6 +484,42 @@ export class InMemoryPatientRepository {
     return [...this.patients.values()].map(clonePatient);
   }
 
+  search(input: SearchPatientsInput, now: Date): SearchPatientsResult {
+    return searchInMemory(this.allPatients(), input, now);
+  }
+
+  findCandidatePatients(): PatientRecord[] {
+    return this.allPatients();
+  }
+
+  getProfile(patientId: string): PatientProfile | null {
+    const patient = this.findById(patientId);
+    if (!patient) {
+      return null;
+    }
+
+    return {
+      ...patient,
+      auditEvents: this.getAuditEvents(patientId),
+    };
+  }
+
+  lockSubmissionKey(_submissionKey: string): void {
+    // The in-memory repository is single-process; the DB repository uses a
+    // transaction-scoped advisory lock instead.
+  }
+
+  lockRegistrationIdentity(_input: RegisterPatientInput): void {
+    // The in-memory repository is single-process; the DB repository serializes
+    // same-identity registrations with an advisory lock.
+  }
+
+  transaction<T>(
+    operation: (repository: PatientRepository) => Promise<T> | T,
+  ): Promise<T> {
+    return Promise.resolve(operation(this));
+  }
+
   allocateHospitalId(date: Date): string {
     return this.allocator.allocate(date);
   }
@@ -302,6 +537,52 @@ export class InMemoryPatientRepository {
 
   save(patient: PatientRecord): void {
     this.patients.set(patient.id, clonePatient(patient));
+  }
+
+  updateContact(
+    patientId: string,
+    input: UpdatePatientContactInput,
+  ): PatientRecord | undefined {
+    const patient = this.patients.get(patientId);
+    if (!patient) {
+      return undefined;
+    }
+    const updated: PatientRecord = {
+      ...patient,
+      contact: {
+        primaryPhone: input.primaryPhone,
+        secondaryPhone: input.secondaryPhone,
+        email: input.email,
+      },
+      address: {
+        line1: input.addressLine1,
+        line2: input.addressLine2,
+        city: input.city,
+        state: input.state,
+        postalCode: input.postalCode,
+        country: "Nigeria",
+      },
+      nextOfKin: {
+        fullName: input.nextOfKinFullName,
+        relationship: input.nextOfKinRelationship,
+        phone: input.nextOfKinPhone,
+      },
+    };
+    this.patients.set(patientId, clonePatient(updated));
+    return clonePatient(updated);
+  }
+
+  verifyIdentity(patientId: string): PatientRecord | undefined {
+    const patient = this.patients.get(patientId);
+    if (!patient) {
+      return undefined;
+    }
+    const updated: PatientRecord = {
+      ...patient,
+      identityStatus: "verified",
+    };
+    this.patients.set(patientId, clonePatient(updated));
+    return clonePatient(updated);
   }
 
   appendAuditEvents(patientId: string, events: PatientAuditEvent[]): void {
@@ -335,11 +616,4 @@ export class InMemoryPatientRepository {
       payloadFingerprint,
     });
   }
-}
-
-let repository: InMemoryPatientRepository | undefined;
-
-export function getPatientRepository(): InMemoryPatientRepository {
-  repository ??= new InMemoryPatientRepository();
-  return repository;
 }

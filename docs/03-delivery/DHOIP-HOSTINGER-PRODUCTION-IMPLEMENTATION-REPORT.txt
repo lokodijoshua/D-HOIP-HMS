@@ -1,0 +1,577 @@
+DHOIP-HOSTINGER-PRODUCTION-IMPLEMENTATION-REPORT
+=================================================
+
+Date: 2026-12-05
+Repository: https://github.com/lokodijoshua/D-HOIP-HMS
+Branch: feature/hostinger-production-readiness
+Implementation commits:
+- ed6a9f9287c7ba323e1a600c8ce7d380c76287e8
+- 8a9fcb344c69b314572cb55113f6139e3113daf6
+- e605033a072e2263dbce8a7ede3064af7e0be55d
+  docs: add Hostinger production implementation report
+Pull request:
+- GitHub CLI (`gh`) is not installed in this environment, so no PR object was
+  opened programmatically.
+- The branch is pushed and GitHub returned the PR creation URL:
+  https://github.com/lokodijoshua/D-HOIP-HMS/pull/new/feature/hostinger-production-readiness
+
+Production database writes: NONE
+Production DDL applied: NONE
+Administrator relink executed: NONE
+Vercel changed: NO
+Hostinger deployed: NO
+Secrets printed or committed: NONE
+
+1. ECC ACTIVATION AND ACTUAL AGENT USAGE
+----------------------------------------
+
+[VERIFIED] ECC is installed and active in the repository:
+- .opencode/opencode.json
+- .opencode/instructions/INSTRUCTIONS.md
+- .opencode/dist/index.js
+- .opencode/node_modules/@opencode-ai/plugin
+- .opencode/agents/ (19 agent files)
+- .opencode/commands/ (105 command files)
+- .opencode/skills/ (327 skill directories)
+- .opencode/ecc-install-state.json
+
+[USED] security-reviewer, full review:
+- Session ses_dba4ef94affen20vTYwqLBNTwQ.
+- Found H-1, H-2, H-3 and MEDIUM transport/input/identity issues.
+- Findings were remediated in the maintenance implementation.
+
+[USED] security-reviewer, remediation and H-3 closure:
+- Sessions ses_dba397bbaffe2fJirkhMLzAoh0 and
+  ses_dba3298d4ffeCNnzWvgflkbmCJ.
+- H-3 closure returned PASS.
+
+[USED] code-reviewer:
+- Session ses_dba2d51b2ffe7CO72VH30M6gzY.
+- Confirmed 15-argument SQL/JS signature consistency and PostgreSQL 17 syntax.
+
+[ATTEMPTED, NO OUTPUT] database-reviewer:
+- Invoked twice and returned no review text. Disclosed; SQL was covered by
+  code-reviewer and security-reviewer and manually checked against the schema.
+
+[USED] ECC skills/guidance:
+- security-review, tdd-workflow, coding-standards, backend-patterns,
+  verification-loop.
+
+2. INITIAL REPOSITORY AND WORKING-TREE STATE
+--------------------------------------------
+
+[VERIFIED] Initial branch: feature/v1.0-patient-registry-encounter
+[VERIFIED] Initial HEAD: ce791700be4e96193a59dc6490e10fd77aa8eedb
+[VERIFIED] Remote: https://github.com/lokodijoshua/D-HOIP-HMS.git
+[VERIFIED] Existing modified files were not overwritten or discarded:
+- README.md
+- docs/00-governance/CONFLICT_REGISTER.md
+- docs/00-governance/STATUS_AND_APPROVAL.md
+- docs/00-governance/V1_0_DECISION_AND_APPROVAL_REGISTER.md
+- docs/README.md
+- next-env.d.ts
+[VERIFIED] Existing untracked reports, database files, and documentation were
+not reset, cleaned, stashed, or discarded.
+[VERIFIED] Two local Next.js app processes were stopped only to release a
+Windows file lock during dependency reinstall:
+- next dev on port 3000
+- next start on port 3001
+Both were restarted after the reinstall and verified:
+- port 3000 `/sign-in` -> HTTP 200
+- port 3001 `/sign-in` -> HTTP 200
+- both `/` -> HTTP 307 redirect to sign-in when unauthenticated
+
+3. ROOT CAUSES DISCOVERED
+-------------------------
+
+RC-1: Hostinger's host does not provide GLIBC_2.29, which the
+`@next/swc-linux-x64-gnu` native binary requires. The musl package was not
+installed.
+
+RC-2: `next.config.ts` is TypeScript and Next.js compiles it with SWC. When the
+native SWC load failed, the compiled `*.next.config` module was not produced,
+causing `ERR_MODULE_NOT_FOUND` in `next.config.compiled.js`. This was a
+downstream consequence of the SWC failure, not an independent config problem.
+
+RC-3: Next.js 16 defaults to Turbopack. Turbopack needs the native SWC/Turbopack
+binary and does not support the WASM fallback.
+
+RC-4: The previous build path therefore could not work on Hostinger even though
+it worked on Windows and on glibc-2.29+ hosts.
+
+RC-5: The runtime environment variables were not documented in one place, and
+there was no fail-closed production env validator to distinguish live Clerk
+keys, the `dhoip_app` database role, TLS, and migration/runtime separation.
+
+RC-6: The maintenance audit DDL cannot be applied by the direct `postgres`
+connection: it has no CREATE on schema `dhoip`, its `dhoip_owner` membership has
+set_option=false, and the target Supabase project is not linked to the
+authenticated CLI. This remains an approval gate.
+
+4. FILES CREATED, MODIFIED, AND UNCHANGED
+-----------------------------------------
+
+CREATED (build/deployment):
+- next.config.mjs
+- .nvmrc
+- scripts/production-env-core.mjs
+- scripts/production-env.mjs
+- scripts/production-env.test.mjs
+- scripts/stage-wasm-swc-core.mjs
+- scripts/stage-wasm-swc.mjs
+- scripts/stage-wasm-swc.test.mjs
+- docs/03-delivery/HOSTINGER_PRODUCTION_DEPLOYMENT.md
+- docs/03-delivery/DHOIP-HOSTINGER-PRODUCTION-IMPLEMENTATION-REPORT.txt
+
+MODIFIED (build/deployment):
+- package.json
+  * build: `next build --webpack`
+  * prebuild: stage the WASM SWC fallback
+  * verify:production-env, test:production-env, test:wasm-stage
+  * dependency @next/swc-wasm-nodejs 16.4.6
+- package-lock.json (WASM fallback locked; 6-line diff from the previous lock)
+- .env.example (Clerk build/runtime notes and one-time bootstrap variables)
+
+DELETED:
+- next.config.ts (replaced by next.config.mjs; Git records a rename)
+
+COMMITTED MAINTENANCE IMPLEMENTATION (from the previous remediation, unchanged):
+- scripts/maintenance/relink-core.mjs
+- scripts/maintenance/relink-core.test.mjs
+- scripts/maintenance/production-clerk-relink.mjs
+- scripts/maintenance/README.md
+- scripts/maintenance/audit-ddl-preflight.sql
+- scripts/maintenance/audit-ddl-verify.sql
+- database/11-maintenance-audit/01-maintenance-audit.sql
+- database/11-maintenance-audit/README.md
+- docs/03-delivery/PRODUCTION_CLERK_IDENTITY_RELINK_RUNBOOK.md
+- docs/03-delivery/DHOIP-PRODUCTION-CLERK-IDENTITY-VERIFICATION.txt
+- docs/03-delivery/DHOIP-ECC-ACTIVATION-AND-CAPABILITY-REPORT.txt
+- docs/03-delivery/DHOIP-PRODUCTION-CUTOVER-REMAINING-BLOCKERS-INVESTIGATION.txt
+- docs/03-delivery/DHOIP-PRODUCTION-CUTOVER-REMEDIATION-IMPLEMENTATION.txt
+- docs/03-delivery/DHOIP-PRODUCTION-CUTOVER-SECURITY-REVIEW.txt
+- docs/03-delivery/DHOIP-PRODUCTION-CUTOVER-READINESS.txt
+
+UNCHANGED:
+- All application source under src/.
+- All Drizzle migrations, journal, snapshots, and approval manifest.
+- .env.local and all environment files.
+- Existing governance files, root README, and next-env.d.ts.
+- Vercel configuration and deployment.
+- Existing Supabase project and database.
+- Existing employee records, roles, permissions, and assignments.
+
+5. NODE.JS AND HOSTINGER BUILD COMPATIBILITY
+--------------------------------------------
+
+[VERIFIED] Local Node.js: v24.22.3
+[VERIFIED] Local npm: 11.19.1
+[VERIFIED] CI Node.js: 24.22.3 (.github/workflows/ci.yml)
+[VERIFIED] Next.js: 16.4.6; engines node >=20.9.0
+[VERIFIED] Clerk @clerk/nextjs: 7.10.6; peer range supports Next 16 and React 19
+[VERIFIED] Lockfile version: npm lockfileVersion 3
+[VERIFIED] Hostinger target selected in .nvmrc: Node 22
+[VERIFIED] Hostinger platform limitation evidenced by the build log:
+`GLIBC_2.29 not found` for @next/swc-linux-x64-gnu
+[VERIFIED] psql: not installed locally
+[VERIFIED] Docker: not installed locally
+[VERIFIED] Supabase CLI: 2.119.0
+[VERIFIED] Target Supabase project visible to the authenticated CLI: NO
+[VERIFIED] Local Supabase project link (.supabase): NO
+
+6. BUILD FAILURE DIAGNOSIS AND IMPLEMENTED CORRECTION
+-----------------------------------------------------
+
+Diagnosis:
+- The native SWC load failed first.
+- The TypeScript config transpile depended on SWC, so the compiled config module
+  was missing.
+- The missing config module was the reported error, but not the root cause.
+- Turbopack would still require the native binary after the config problem was
+  fixed.
+
+Correction implemented:
+1. Replaced next.config.ts with ESM next.config.mjs. No SWC config transpile.
+2. Build with `next build --webpack`. No Turbopack native dependency.
+3. Pinned @next/swc-wasm-nodejs 16.4.6 in package.json and the lockfile.
+4. Added `prebuild` staging into
+   `node_modules/next/wasm/@next/swc-wasm-nodejs`, the location Next.js checks
+   before downloading the WASM package. This makes the fallback reproducible
+   from the lockfile and avoids a build-time download.
+5. Added .nvmrc (22) and kept engines.node >=20.9.0.
+6. Added a fail-closed production env validator.
+
+This is a supported Next.js fallback path, not a local-only workaround. The
+WASM SWC build was exercised with webpack on Node 22 (the Hostinger target).
+
+7. CLERK PRODUCTION INTEGRATION FINDINGS
+----------------------------------------
+
+[VERIFIED] The application reads Clerk configuration through
+`src/server/auth/clerk-config.ts`:
+- NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY
+- CLERK_SECRET_KEY
+
+[VERIFIED] `src/app/layout.tsx` wraps the app in ClerkProvider only when both
+are present.
+[VERIFIED] `src/proxy.ts` uses `clerkMiddleware` only when both are present and
+protects `/`, `/patients*`, `/doctor*`, `/departments*`, and `/staff*`.
+[VERIFIED] `src/app/(workspace)/layout.tsx` redirects unauthenticated users to
+`/sign-in` and authenticated users without an active employee to
+`/access-denied`.
+[VERIFIED] `src/server/auth/staff.ts` resolves the employee by the verified
+Clerk user ID from `dhoip.employees.clerk_user_id`; client-supplied identity is
+not trusted.
+[VERIFIED] Missing Clerk configuration does not expose protected data; the
+workspace redirects and the sign-in page reports configuration is missing.
+[VERIFIED] The Production administrator identity has already passed the
+read-only Clerk Production API verification report.
+[NOT VERIFIED IN THIS TASK] A live Hostinger sign-in, because Hostinger has not
+been deployed and production credentials were not configured here.
+
+Required production configuration:
+- NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY: Clerk Production publishable key
+- CLERK_SECRET_KEY: Clerk Production secret key
+- Hostinger domain added to Clerk Production allowed origins/redirect URLs
+
+8. SUPABASE INTEGRATION FINDINGS
+--------------------------------
+
+[VERIFIED] The runtime uses `DATABASE_URL` via `src/server/db/client.ts`.
+[VERIFIED] The app uses the `postgres` client with max 1, prepare=false, and
+bounded idle/lifetime/connect timeouts.
+[VERIFIED] `src/server/db/transaction.ts` sets `request.jwt.claims` and
+`request.jwt.claim.sub`, then `SET LOCAL ROLE authenticated` for each
+transaction.
+[VERIFIED] RLS policies resolve the employee from `request.jwt.claim.sub` and
+enforce active employee membership.
+[VERIFIED] The intended runtime role is `dhoip_app`, not `postgres`,
+`service_role`, or a BYPASSRLS role.
+[VERIFIED] The application source does not use a Supabase SDK or service-role
+key for ordinary requests.
+[NOT VERIFIED IN THIS TASK] A live production Supabase connection, because no
+production DB connection was authorized or opened.
+
+Required production configuration:
+- DATABASE_URL as `dhoip_app`, existing Supabase project, TLS required.
+- MIGRATION_DATABASE_URL only for migrations; never in the app runtime.
+- DATABASE_URL must differ from MIGRATION_DATABASE_URL.
+
+9. ADMINISTRATOR IDENTITY-LINKING READINESS
+-------------------------------------------
+
+[VERIFIED] The maintenance implementation was read from the current tree and its
+SHA-256 hashes match the previously reviewed implementation:
+- scripts/maintenance/relink-core.mjs
+  52E36924989779E5E2CA0B85FAD29432680775D806814194AFF1349D389CA3B4
+- scripts/maintenance/production-clerk-relink.mjs
+  15B403280F7129C2CD0742B24020005E82CDD1326A97F5C3F5A6E9D2F2A2C7E0
+- scripts/maintenance/relink-core.test.mjs
+  16B13AFD58B9C161A2818016F19488CAF8E9D9DDD952E55F15F074A515B9EF37
+- database/11-maintenance-audit/01-maintenance-audit.sql
+  400E9E088B699B5B7AABA5D6F03CB98353FA0065BBE9E72D7ED0D145B87DA6F3
+- scripts/maintenance/README.md
+  877570D904AAE901C0CA650AC4849E96598F96A148AD7F04E2E3AE984D58DABB
+- docs/03-delivery/PRODUCTION_CLERK_IDENTITY_RELINK_RUNBOOK.md
+  6B6EE2139BF3366F3A7050A691C0BB6B49E4FF1531BAF310BF5CABF45819EE9B
+
+[VERIFIED] Target: exactly one active employee, DHC-ADMIN-0001.
+[VERIFIED] No duplicate employee is created.
+[VERIFIED] No role, permission, or department assignment is changed.
+[VERIFIED] Only employees.clerk_user_id and updated_at are updated.
+[VERIFIED] The primary audit row is inserted in the same transaction as the
+update; an audit failure rolls back the identity change.
+[VERIFIED] Post-commit verification is a separate append-only event.
+[VERIFIED] The CLI fails closed on missing approval, operator, recovery, TLS,
+principal, privilege, audit or baseline prerequisites.
+[VERIFIED] No secret or personal information is printed; redaction and
+sensitive-reference rejection are tested.
+[VERIFIED] `maintenance:preflight` with an empty database environment exited 1
+without opening a connection.
+
+The relink has NOT been executed.
+
+10. AUDIT-DDL INSTALLATION ROUTE
+--------------------------------
+
+[VERIFIED] Direct postgres limitations:
+- no CREATE on schema dhoip;
+- dhoip_owner membership set_option=false;
+- cannot SET ROLE dhoip_owner;
+- not a superuser.
+
+[VERIFIED] Supabase CLI 2.119.0 is installed, but the target project is not
+visible to the authenticated CLI and no local project link exists.
+[VERIFIED] psql and Docker are not installed.
+[VERIFIED] The repository migration runner uses dhoip_migrator with SET ROLE
+dhoip_owner, but production dhoip_migrator is NOLOGIN/disabled and was not
+enabled.
+
+[PREPARED] Read-only preflight:
+- scripts/maintenance/audit-ddl-preflight.sql
+It reports current_user, session_user, superuser status, schema CREATE/USAGE,
+dhoip ownership, membership options, and whether the table already exists.
+
+[PREPARED] Post-application verification:
+- scripts/maintenance/audit-ddl-verify.sql
+It verifies owner, FORCE RLS, owner-only policy, triggers, SECURITY
+DEFINER/search_path, runtime-role grants, and PUBLIC grants.
+
+[STATUS] Audit-DDL installation: BLOCKED pending one of:
+1. an approved owner-capable maintenance connection;
+2. a temporarily approved dhoip_migrator/owner-capable migration session;
+3. an explicitly approved platform-superuser SQL Editor session followed by the
+   DDL ownership guard and audit-ddl-verify.sql.
+
+No broad schema grant, RLS disablement, ownership shortcut, or non-atomic
+fallback was used.
+
+11. TESTS EXECUTED AND EXACT RESULTS
+------------------------------------
+
+[PASS] npm ci
+- Reproducible install from the committed lockfile after stopping the two local
+  Next.js processes that held the native SWC binary.
+- 101 packages added; 102 audited.
+
+[PASS] npm run test:wasm-stage
+- 3/3 tests passed: staging, idempotency, version mismatch, incomplete package.
+
+[PASS] npm run test:production-env
+- 7/7 tests passed: live keys, missing config, test-key gating, mixed keys,
+  privileged DB roles, TLS/migration separation, timeout validation.
+
+[PASS] npm run maintenance:test
+- 17/17 tests passed.
+
+[PASS] npm run db:migrate:test
+- 4/4 tests passed.
+
+[PASS] npm run typecheck
+- No TypeScript errors.
+
+[PASS] npm test
+- 15 test files passed, 7 skipped.
+- 90 tests passed, 39 live tests skipped, 0 failed.
+
+[PASS] npm run verify:production-env (fixture environment)
+- PASS with all presence/shape/role/TLS checks true.
+- No secret values printed.
+
+[PASS] npm run build (local Node 24.22.3, webpack, native SWC)
+- next.config.mjs loaded.
+- Compiled successfully.
+- All expected routes generated.
+
+[PASS] Node 22.14.0 + webpack + WASM SWC
+- Command: NEXT_TEST_WASM=1 npx node@22.14.0 node_modules/next/dist/bin/next
+  build --webpack
+- next.config.mjs loaded.
+- The staged WASM package was used; no SWC download was required.
+- Compiled successfully; all expected routes generated; exit 0.
+
+[PASS] Git whitespace check
+- git diff --cached --check exit 0.
+
+[PASS] Local servers restored
+- port 3000 /sign-in HTTP 200; port 3001 /sign-in HTTP 200; both / -> 307.
+
+[NOT RUN] Any live production database connection.
+[NOT RUN] Any Hostinger deployment.
+[NOT RUN] Any production DDL application.
+[NOT RUN] Any production administrator relink.
+[NOT RUN] Any Vercel change.
+
+12. PRODUCTION BUILD RESULT
+---------------------------
+
+[PASS] The production build succeeds with:
+- Node.js 24.22.3 locally, webpack, native SWC.
+- Node.js 22.14.0 (Hostinger target), webpack, WASM SWC.
+- next.config.mjs.
+- The committed lockfile and staged WASM fallback.
+
+Route inventory from the successful build:
+- /, /_not-found, /access-denied
+- /api/stage-b/probe (404 in production by design)
+- /departments, /departments/[departmentId]
+- /doctor, /doctor/patients/[patientId]
+- /patients, /patients/[patientId], /patients/[patientId]/edit, /patients/new
+- /sign-in/[[...sign-in]]
+- /staff
+- Proxy (Middleware)
+
+13. HOSTINGER DEPLOYMENT READINESS
+----------------------------------
+
+Ready to deploy after the user configures Hostinger:
+- Node.js 22 LTS, npm 10+.
+- `npm ci`, `npm run build`, `npm run start`.
+- .nvmrc and webpack/WASM fallback are in the repository.
+- Environment inventory and failure diagnosis are in
+  docs/03-delivery/HOSTINGER_PRODUCTION_DEPLOYMENT.md.
+
+Not yet done:
+- Hostinger application has not been created/deployed.
+- Production env vars have not been set in Hostinger.
+- Production Clerk keys have not been verified in Hostinger.
+- The production domain has not been added to Clerk.
+- A live Hostinger build has not been run.
+- A production smoke test has not been run.
+
+14. GIT BRANCH, COMMITS, AND PULL REQUEST
+-----------------------------------------
+
+Branch: feature/hostinger-production-readiness
+Base: main (remote)
+Pushed: YES (origin/feature/hostinger-production-readiness)
+Commits:
+- ed6a9f9287c7ba323e1a600c8ce7d380c76287e8
+  feat: make Hostinger build use webpack and WASM SWC
+- 8a9fcb344c69b314572cb55113f6139e3113daf6
+  feat: include audited production administrator relink tooling
+- e605033a072e2263dbce8a7ede3064af7e0be55d
+  docs: add Hostinger production implementation report
+- A small follow-up docs commit records the implementation report commit; the
+  latest branch head is visible on the PR page.
+
+PR preparation:
+- gh CLI is not installed, so the PR object was not created programmatically.
+- GitHub returned the PR creation URL after push:
+  https://github.com/lokodijoshua/D-HOIP-HMS/pull/new/feature/hostinger-production-readiness
+- Open that URL, review the diff, and create the PR against main. Branch
+  protection and CI were not bypassed.
+
+15. SECURITY REVIEW FINDINGS
+----------------------------
+
+[PASS] No hardcoded production secrets in the committed implementation.
+[PASS] Staged-file high-entropy secret scan passed.
+[PASS] The WASM staging script only copies package files; it does not download
+or execute remote code.
+[PASS] The production env validator checks key shape, DB role, TLS, and
+migration/runtime separation without printing values.
+[PASS] Clerk secrets remain server-only; only the publishable key is
+browser-visible by design.
+[PASS] The app does not trust client-supplied identity; employee resolution uses
+the verified Clerk user ID and RLS.
+[PASS] The maintenance implementation passed independent security review after
+H-1/H-2/H-3 remediation, including owner pinning, immutable baseline, append-only
+audit, no runtime grants, reference integrity, and TLS gating.
+[PASS] No RLS weakening or runtime-role privilege escalation was introduced.
+[PASS] npm audit --omit=dev: 0 production vulnerabilities.
+[RESIDUAL] npm audit (all): 4 moderate advisories, all dev-only through
+drizzle-kit -> @esbuild-kit/* -> esbuild. There is no production runtime
+exposure. The suggested fix is a breaking drizzle-kit downgrade and was not
+applied blindly; track an upstream compatible release.
+[RESIDUAL] Platform BYPASSRLS/superuser roles can bypass RLS; this is an
+accepted platform trust boundary.
+[RESIDUAL] The audit-DDL application route still needs an approved
+owner-capable/platform-admin session.
+[RESIDUAL] Live production Clerk/Supabase/Hostinger behavior is not yet tested.
+
+16. REMAINING BLOCKERS
+----------------------
+
+MUST BE RESOLVED BEFORE SAFE PRODUCTION USE:
+1. Deploy the reviewed branch to Hostinger with Node 22 and npm 10+.
+2. Set the Hostinger production env vars: Clerk Production publishable and
+   secret keys, DATABASE_URL as dhoip_app with TLS, and the optional timeouts.
+3. Run `npm run verify:production-env` in the Hostinger environment; resolve
+   every failed check.
+4. Apply the maintenance-audit DDL through the approved owner-capable route and
+   verify with audit-ddl-verify.sql.
+5. Establish and verify the Supabase recovery point.
+6. Execute the approved administrator identity relink for DHC-ADMIN-0001.
+7. Run the production smoke test after deployment and relink.
+8. Confirm the PR/CI is green and merge through the normal branch-protection
+   process.
+
+CAN BE COMPLETED INCREMENTALLY AFTER FIRST SAFE LAUNCH:
+- Any hospital feature not already implemented in the verified route inventory.
+- Additional reporting, integrations, UI refinement, and non-critical
+  operational automation.
+- Operator-provenance verification after the first controlled maintenance
+  operation.
+- Longer-term audit viewing UI.
+- Upgrade drizzle-kit when a compatible non-breaking fix is available for the
+  4 dev-only moderate advisories. The current audit suggestion is a breaking
+  downgrade and was not applied.
+
+No security, authorization, patient-data, or financial-integrity requirement is
+classified as deferrable.
+
+17. ACTIONS REQUIRING USER APPROVAL
+-----------------------------------
+
+1. Creating/using the Hostinger application and entering production secrets.
+2. Adding the Hostinger domain to the Clerk Production instance.
+3. Applying the maintenance-audit DDL through an owner-capable/platform-admin
+   session.
+4. Executing the production administrator relink.
+5. Any production database write or smoke test that writes data.
+6. Merging the pull request and deploying the reviewed build.
+Vercel remains untouched and is not part of these approvals.
+
+18. EXACT NEXT ACTION FOR THE USER
+----------------------------------
+
+1. Open the PR creation URL:
+   https://github.com/lokodijoshua/D-HOIP-HMS/pull/new/feature/hostinger-production-readiness
+2. Review and create the PR against main; let the existing CI run.
+3. In Hostinger, select Node.js 22 LTS, set the production env vars, and run:
+   npm ci
+   npm run verify:production-env
+   npm run build
+   npm run start
+4. Apply the audit DDL through the approved owner-capable session, then run
+   scripts/maintenance/audit-ddl-verify.sql.
+5. After the recovery point and approval gates are satisfied, authorize and run
+   the administrator relink for DHC-ADMIN-0001.
+6. Run the production smoke test and confirm the administrator and staff access
+   paths.
+
+CRITICAL ARTIFACT HASHES
+------------------------
+
+next.config.mjs
+CA6D487045E79395D85AB2B936843C3B725E86A03DF4164443BEA75CB09FA9E8
+
+package.json
+22681D0F10A33AC95D216C895CFE18565F0ED11A26FCD04B832EE9679D9F7C53
+
+package-lock.json
+C47372D9CE5158876CD9E14AB18765EF6407DF3A06094221DBC9CDF3F0CCA7D8
+
+.nvmrc
+F14B4987904BCB5814E4459A057ED4D20F58A633152288A761214DCD28780B56
+
+scripts/production-env-core.mjs
+8D4D6A89B1203FEB03BA0D5A6E6E2DF090EEBB3835A5E897D180CAC34B4BFEAF
+
+scripts/production-env.mjs
+B7C4537ED0CC63801F6D5FF8E427F846A6AB880BE8D454AB41FAABFA9BD0B476
+
+scripts/stage-wasm-swc-core.mjs
+EDC8A896D66566266D7D2E24F4359CE9AFFAAC8BDDB1D539EBFEABD2D47D80FD
+
+scripts/stage-wasm-swc.mjs
+4B5A468BF9B240EC2BB19D6AAF5714F9062D546A7E0DCF8106D591A84B8D3DF8
+
+docs/03-delivery/HOSTINGER_PRODUCTION_DEPLOYMENT.md
+B08BCA0ADFB296629EA24BB77D372DBC1E09945C9D2EF4BAC4232F36717C75B7
+
+FINAL STATUS
+------------
+
+ECC activation: PASS
+Build repair: IMPLEMENTED AND TESTED
+Hostinger compatibility: VERIFIED FOR NODE 22 + WEBPACK + STAGED WASM SWC
+Repository tests: PASS
+Production build: PASS
+Git branch and commits: PUSHED
+Pull request: PREPARED VIA GITHUB URL (gh CLI unavailable)
+Hostinger deployment: NOT PERFORMED (requires user approval/access)
+Production DDL/relink: NOT PERFORMED (requires separate approval)
+Vercel: UNCHANGED
+Production data/configuration changed: NONE

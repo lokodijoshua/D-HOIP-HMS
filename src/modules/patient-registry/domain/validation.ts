@@ -1,4 +1,4 @@
-import { AGE_UNITS, SEXES, type AgeUnit, type RegisterPatientInput, type RegistrationFieldErrors, type SearchPatientsInput, type Sex } from "./types";
+import { AGE_UNITS, SEXES, type AgeUnit, type RegisterPatientInput, type RegistrationFieldErrors, type SearchPatientsInput, type Sex, type UpdatePatientContactInput } from "./types";
 import { isFutureDateOnly, parseDateOnly } from "./dates";
 import { matchNigerianState } from "./nigeria";
 import { normalizeEmail, normalizePhone } from "./normalization";
@@ -257,6 +257,66 @@ export function parseRegisterPatientInput(
       state: state ?? "",
       postalCode,
       nextOfKinName,
+      nextOfKinRelationship,
+      nextOfKinPhone: nextOfKinPhone ?? "",
+    },
+  };
+}
+
+export function parsePatientContactUpdateInput(
+  input: unknown,
+): ParseResult<UpdatePatientContactInput> {
+  const record = asRecord(input);
+  const errors: RegistrationFieldErrors = {};
+  const primaryPhoneRaw = readString(record, "primaryPhone", errors, { required: true, max: 40 });
+  const primaryPhone = normalizePhone(primaryPhoneRaw);
+  if (primaryPhoneRaw && !primaryPhone) {
+    errors.primaryPhone = "Use a Nigerian number with a leading 0 or +234, or a full international number.";
+  }
+  const secondaryPhoneRaw = readString(record, "secondaryPhone", errors, { max: 40 });
+  const secondaryPhone = secondaryPhoneRaw ? normalizePhone(secondaryPhoneRaw) : "";
+  if (secondaryPhoneRaw && !secondaryPhone) {
+    errors.secondaryPhone = "Use a Nigerian number with a leading 0 or +234, or a full international number.";
+  }
+  const emailRaw = readString(record, "email", errors, { max: 254 });
+  const email = emailRaw ? normalizeEmail(emailRaw) : "";
+  if (email && !EMAIL_PATTERN.test(email)) {
+    errors.email = "Enter a valid email address.";
+  }
+  const addressLine1 = readString(record, "addressLine1", errors, { required: true, max: 200 });
+  const addressLine2 = readString(record, "addressLine2", errors, { max: 200 });
+  const city = readString(record, "city", errors, { required: true, max: 100 });
+  const stateRaw = readString(record, "state", errors, { required: true });
+  const state = stateRaw ? matchNigerianState(stateRaw) : null;
+  if (stateRaw && !state) {
+    errors.state = "Select a Nigerian state or the Federal Capital Territory.";
+  }
+  const postalCode = readString(record, "postalCode", errors, { max: 10 });
+  if (postalCode && !POSTAL_CODE_PATTERN.test(postalCode)) {
+    errors.postalCode = "Enter a six-digit postal code or leave it blank.";
+  }
+  const nextOfKinFullName = readString(record, "nextOfKinFullName", errors, { required: true, max: 100 });
+  const nextOfKinRelationship = readString(record, "nextOfKinRelationship", errors, { required: true, max: 80 });
+  const nextOfKinPhoneRaw = readString(record, "nextOfKinPhone", errors, { required: true, max: 40 });
+  const nextOfKinPhone = normalizePhone(nextOfKinPhoneRaw);
+  if (nextOfKinPhoneRaw && !nextOfKinPhone) {
+    errors.nextOfKinPhone = "Use a Nigerian number with a leading 0 or +234, or a full international number.";
+  }
+  if (Object.keys(errors).length > 0) {
+    return { ok: false, errors };
+  }
+  return {
+    ok: true,
+    value: {
+      primaryPhone: primaryPhone ?? "",
+      secondaryPhone: secondaryPhone ?? "",
+      email,
+      addressLine1,
+      addressLine2,
+      city,
+      state: state ?? "",
+      postalCode,
+      nextOfKinFullName,
       nextOfKinRelationship,
       nextOfKinPhone: nextOfKinPhone ?? "",
     },

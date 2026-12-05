@@ -1,0 +1,259 @@
+DHOIP-PRODUCTION-CUTOVER-REMAINING-BLOCKERS-INVESTIGATION
+=========================================================
+
+Authorization: READ-ONLY INVESTIGATION
+Database connection in this task: NONE
+Database writes/DDL/GRANT/REVOKE/SET ROLE: NONE
+Relink execution: NOT PERFORMED
+Clerk/Vercel/Hostinger changes: NONE
+
+1. VERIFIED STARTING POSITION
+-----------------------------
+
+[VERIFIED] Production Clerk identity verification passed:
+docs/03-delivery/DHOIP-PRODUCTION-CLERK-IDENTITY-VERIFICATION.txt
+
+[VERIFIED] The database administrator mapping has NOT been changed.
+
+[VERIFIED] Target: exactly one active employee, DHC-ADMIN-0001, with the
+approved role/permission/department baseline:
+- active system_admin role;
+- exactly the approved 17 effective permissions;
+- zero active department assignments;
+- one existing Development Clerk mapping;
+- zero Production collisions;
+- approved before-state hash
+  9c7c06ef3c03f1306b54e71d4a45fc3a2fa395a55781547162064128c0f40a27.
+
+[VERIFIED] Schema facts:
+- dhoip.employees.clerk_user_id is text NOT NULL with a unique index.
+- dhoip.employees.updated_at is timestamptz NOT NULL.
+- dhoip.employee_roles and dhoip.employee_departments are history rows with
+  revoked_at.
+- dhoip.role_permissions is the role-to-permission relationship.
+- dhoip.permissions has no active flag.
+- No triggers exist on the employee/role/permission relationship tables.
+- FORCE RLS is enabled on employees, employee_roles, employee_departments,
+  roles, permissions, role_permissions, and employee_audit_events.
+
+[VERIFIED] Role model:
+- dhoip_owner: NOLOGIN, NOBYPASSRLS, schema owner.
+- dhoip_migrator: NOLOGIN in production, must remain disabled.
+- dhoip_app: LOGIN, NOINHERIT, NOBYPASSRLS, runtime identity.
+- postgres: LOGIN, not superuser, BYPASSRLS, CREATEROLE/CREATEDB, no CREATE on
+  schema dhoip, membership in dhoip_owner with set_option=false.
+
+2. AREA A - SUPABASE RECOVERY AND RESTORATION
+---------------------------------------------
+
+Status: BLOCKED.
+
+[FINDING] No current recoverable backup or point-in-time recovery (PITR)
+reference has been established for the production cutover. The prior
+preparation report explicitly records a historical pre-initialization backup
+that is not adequate evidence of current recoverability.
+
+[EVIDENCE]
+- docs/03-delivery/DHOIP-PRODUCTION-ADMIN-IDENTITY-CUTOVER-FINAL-PREPARATION.txt
+  sections 5 and 13 record this blocker.
+- DHOIP-SUPABASE-PRODUCTION-ADMIN-ACCESS-ASSESSMENT.txt records that the
+  Supabase CLI is authenticated but the target project is not linked/visible,
+  Docker and psql are absent, and no Dashboard session was available.
+- A historical migration dump is not a recovery point.
+
+[ROOT CAUSE] Recovery coverage is a provider-side operational fact. This
+repository and the available local tooling cannot establish it, and the task
+prohibits resetting, restoring, or replacing the production database.
+
+[REQUIRED PROCEDURE IF THE RELINK CAUSES A PROBLEM]
+1. In the existing Supabase project, confirm the current backup/PITR coverage
+   and the earliest/latest recoverable timestamps.
+2. Record a stable recovery reference (project, backup/PITR ID, timestamp) in
+   the external execution record.
+3. Independently verify the recovery point by restoring to a disposable
+   Supabase project or branch, never the production project, and check the
+   target employee row at that point.
+4. If a real incident requires restoration, use the Supabase provider restore
+   workflow with provider authorization.
+5. Do not copy credentials, connection strings, Clerk IDs, or patient data into
+   the repository.
+
+Recovery evidence is adequate for this maintenance operation: NO, until the
+above is completed and recorded.
+
+3. AREA B - MAINTENANCE AUDIT ARCHITECTURE
+------------------------------------------
+
+[FINDING] The existing employee audit model cannot truthfully record an external
+maintenance operator. dhoip.employee_audit_events.actor_id is NOT NULL and
+references dhoip.employees(id). No maintenance/system employee exists, and using
+the target administrator or another employee would be false attribution.
+
+[FINDING] The direct postgres maintenance route cannot create a new
+dhoip-owned audit table (no CREATE on schema dhoip) and cannot SET ROLE to
+dhoip_owner (set_option=false).
+
+[RECOMMENDED AND IMPLEMENTED] A dedicated append-only maintenance audit store
+plus a constrained SECURITY DEFINER append function:
+- database/11-maintenance-audit/01-maintenance-audit.sql
+- Owner pinned to dhoip_owner with an ownership guard.
+- ENABLE and FORCE RLS; only an owner policy.
+- No privileges for anon, authenticated, dhoip_app, or service_role.
+- UPDATE, DELETE and TRUNCATE rejected by trigger.
+- Reference-integrity trigger requires a support event to reference the
+  matching primary relink event (same change, target, and success).
+- The function derives session_user and the effective current_user inside the
+  database; callers cannot supply them.
+- execution_source constrained to maintenance-script, manual-sql, or
+  application.
+- postgres receives only SELECT and EXECUTE, not INSERT/UPDATE/DELETE.
+
+[RESULT] The primary audit event is inserted in the same transaction as the
+employee update. A failed audit insert rolls back the identity change. This is
+database-atomic audit for the preferred path. The DDL is prepared but NOT
+applied; applying it requires separate approval.
+
+[RESIDUAL] A platform role with BYPASSRLS or superuser can still bypass RLS.
+This is an accepted platform trust boundary, not an application-role grant. The
+external execution record is a compensating record and is not a substitute for
+the database-atomic event.
+
+4. AREA C - TRANSACTION INTEGRITY AND CONCURRENCY
+-------------------------------------------------
+
+[FINDING] The existing prepared script was not production-ready:
+- It had no maintenance audit event at all.
+- It had no external execution-state journal or reconciliation command.
+- It could not prove the identity change and an audit record were atomic.
+- It did not assert the maintenance principal, superuser status, BYPASSRLS
+  acceptance, or required privileges.
+- It used TLS "require" without certificate verification.
+- Its approved before-state hash could be overridden by an environment variable.
+- Its post-commit verification was implicit and not recorded as a separate
+  append-only event.
+
+[IMPLEMENTED SAFEGUARDS]
+- SERIALIZABLE isolation.
+- Transaction-scoped advisory lock.
+- SHARE ROW EXCLUSIVE locks on employees, employee_roles, and
+  employee_departments (the tables the connection can lock).
+- SELECT ... FOR UPDATE on the target row.
+- Exactly-one-active-target assertion.
+- Production identity collision check before and after.
+- Conditional UPDATE with the old mapping; exactly-one-row assertion.
+- Before/after canonical-state hashes computed in SQL.
+- Protected-state comparison.
+- Immutable approved before-state hash; env override fails closed.
+- Primary audit insert and audit-count assertion inside the transaction.
+- Post-commit verification as a separate append-only event.
+- External execution-state machine with PREPARED, EXECUTING, COMMITTED,
+  VERIFICATION_PENDING, VERIFIED, VERIFICATION_FAILED, ROLLED_BACK, FAILED,
+  RECONCILED, NOT_APPLIED.
+- --reconcile determines the authoritative outcome after an uncertain run.
+- No automatic retry; no automatic reversal.
+
+[CONCURRENCY RESIDUAL]
+The connection has SELECT only on roles, permissions, and role_permissions, so
+those definition tables cannot be explicitly locked with LOCK TABLE. Mitigation:
+SERIALIZABLE isolation, full re-read after the update, baseline/hash comparison,
+unique Clerk mapping index, and a maintenance window. A concurrent definition
+change that conflicts should cause a serialization failure and rollback. The
+residual risk is documented: use a quiescent maintenance window and do not
+retry a serialization failure automatically.
+
+[INTERRUPTION BEHAVIOR]
+- Crash before commit: PostgreSQL rolls back.
+- Audit failure: update and audit roll back together.
+- Commit acknowledged but client errored: external record becomes
+  COMMITTED/VERIFICATION_PENDING and the CLI directs the operator to
+  --reconcile; the change is not reversed.
+- Commit followed by verification failure: record becomes VERIFICATION_FAILED
+  and the CLI reports applied=true, automaticallyReversed=false.
+
+5. AREA D - PRODUCTION SECURITY
+-------------------------------
+
+[PRESERVED BY DESIGN]
+- FORCE RLS on all existing protected tables is not altered.
+- dhoip_app remains the runtime identity.
+- No role, grant, membership, ownership, or RLS change to existing objects.
+- Employee permissions, administrator privileges, and financial/clinical access
+  restrictions are unchanged.
+- dhoip_migrator remains disabled.
+
+[PRIVILEGE REQUIREMENTS FOR THE MAINTENANCE CONNECTION]
+- UPDATE on dhoip.employees.
+- UPDATE on dhoip.employee_roles and dhoip.employee_departments (for the table
+  locks).
+- SELECT on dhoip.employees, employee_roles, employee_departments, roles,
+  permissions, and role_permissions.
+- For the prepared atomic audit: SELECT on dhoip.maintenance_audit_events and
+  EXECUTE on dhoip.append_maintenance_audit_event.
+- No INSERT/UPDATE/DELETE on the audit table; writes go through the append
+  function.
+- No CREATE on schema dhoip and no SET ROLE dhoip_owner for the direct route.
+- The DDL itself must be applied by an approved owner-capable migration
+  process, not by the unprivileged runtime role.
+
+[TRUST BOUNDARY]
+The direct postgres route uses BYPASSRLS. This is an explicit, accepted
+one-off maintenance characteristic. It is gated by
+DHOIP_ACCEPT_BYPASSRLS=yes and by non-superuser and principal assertions. It
+does not disable RLS for the application.
+
+6. AREA E - OPERATIONAL CUTOVER
+--------------------------------
+
+[VERIFIED] The schema supports exactly one clerk_user_id per employee.
+
+[EXPECTED EFFECT]
+- Hostinger Production: the verified Production identity resolves to
+  DHC-ADMIN-0001 and can authenticate against the Production app.
+- Vercel Development: the administrator's Development identity no longer
+  resolves to DHC-ADMIN-0001. The Vercel app keeps running; other
+  Development-linked employees are unaffected.
+- Existing employee record, employee number, status, roles, permissions, and
+  department assignments are preserved.
+- No second administrator employee is created.
+
+[BLOCKER IF REQUIRED] Simultaneous Development and Production administrator
+access cannot be provided by the single-column design. That would require a
+separate dual-identity design and is not implemented.
+
+7. ROOT-CAUSE SUMMARY
+---------------------
+
+1. Recovery coverage is unverified because Supabase provider recovery facts
+   are not established and the task cannot access or restore the project.
+2. The existing employee audit model is employee-bound and cannot represent an
+   external maintenance operator.
+3. The direct postgres route cannot create or own a new audit table and cannot
+   SET ROLE to the owner; the audit store therefore had to be prepared as
+   separate approved DDL plus a constrained append function.
+4. The original relink script had no atomic audit, no execution-state tracking,
+   no reconciliation, weak transport verification, and an overridable baseline.
+5. Execution authorization, approval/operator/recovery references, a maintenance
+   window, TLS certificate verification, and BYPASSRLS acceptance are external
+   operational gates.
+
+8. DECISIONS REQUIRING OWNER APPROVAL
+-------------------------------------
+
+1. Approve the append-only maintenance audit table and SECURITY DEFINER append
+   function design, including SELECT+EXECUTE to postgres.
+2. Approve applying the DDL through an owner-capable migration process.
+3. Approve the current direct postgres route with explicit BYPASSRLS acceptance,
+   or provide an owner-capable route instead.
+4. Approve certificate-verified TLS (PGSSLMODE=verify-full with the project CA).
+5. Approve the maintenance window and concurrency residual.
+6. Provide genuine approval, operator, and recovery references.
+7. Accept that the Vercel Development administrator mapping is replaced.
+8. Separately authorize the relink execution.
+
+9. READ-ONLY AND NO-CHANGE CONFIRMATION
+--------------------------------------
+
+No database connection was opened by this task. No SQL, DDL, migration, GRANT,
+REVOKE, SET ROLE, employee update, Clerk change, Supabase restore, Vercel or
+Hostinger change, Git commit/push/reset/clean/stash, or environment-file change
+was performed. Only repository-level tooling and documentation were added.
