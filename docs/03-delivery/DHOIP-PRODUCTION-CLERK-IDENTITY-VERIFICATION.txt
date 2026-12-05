@@ -1,0 +1,37 @@
+DHOIP-PRODUCTION-CLERK-IDENTITY-VERIFICATION
+=============================================
+
+Production secret variable presence: PASS
+Production secret prefix (sk_live_): PASS
+User ID variable presence: PASS
+Expected administrator email variable presence: PASS
+Clerk Production API authentication: PASS
+User existence: PASS
+Identity match: PASS
+Primary email existence: PASS
+Primary email verification: PASS
+Expected email match: PASS
+Verification timestamp: 2026-12-05T10:50:32.0786727+01:00
+SHA-256 fingerprint of the verified Clerk User ID: c407a7742d5986879cf8f6b7cabca8681552f7f2567af0b412f39e9b649e4295
+
+Final result: PASS
+
+Verification method: authenticated Clerk Production Backend API request
+GET https://api.clerk.com/v1/users/{user_id} using the production secret key
+supplied in the process environment. The returned user ID exactly matched the
+supplied user ID, and the primary email address existed, was verified, and
+matched the expected administrator email after case-insensitive, whitespace-
+normalized comparison. The fingerprint is the SHA-256 of the verified Clerk
+User ID.
+
+Credential handling: the secret, user ID, email address, authorization header,
+request URL containing the user ID, and raw API response were never printed,
+logged, or written to disk. Only the prefix check result and non-secret
+verification outcomes were reported. API errors, had any occurred, would have
+been reported as FAIL without response bodies or request details.
+
+Scope confirmation: no database connection or query was made; no database
+writes, migrations, or audit-table changes were performed; no application
+source, environment file, or Clerk configuration was changed; no deployment was
+performed; the prepared administrator relink script was not executed; and all
+existing worktree changes were preserved.

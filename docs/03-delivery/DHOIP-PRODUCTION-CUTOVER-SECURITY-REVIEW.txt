@@ -1,0 +1,151 @@
+DHOIP-PRODUCTION-CUTOVER-SECURITY-REVIEW
+========================================
+
+Review type: Independent ECC security and code review
+Review target: Prepared (not executed) Production Clerk identity relink tooling
+Database connection during review: NONE
+Repository modifications during review: NONE
+Relink execution: NOT PERFORMED
+
+1. REVIEWERS
+------------
+
+- security-reviewer, full review: ses_dba4ef94affen20vTYwqLBNTwQ
+- security-reviewer, remediation verification:
+  ses_dba397bbaffe2fJirkhMLzAoh0
+- security-reviewer, H-3 closure: ses_dba3298d4ffeCNnzWvgflkbmCJ
+- code-reviewer, SQL/code review: ses_dba2d51b2ffe7CO72VH30M6gzY
+- database-reviewer: invoked twice, returned no review text. Disclosed as a
+  tooling limitation; SQL/code coverage was provided by the other reviewers and
+  a manual schema comparison.
+
+2. INITIAL FINDINGS AND DISPOSITION
+-----------------------------------
+
+H-1 (HIGH): The approved before-state hash was overridable by
+DHOIP_EXPECTED_BEFORE_STATE_HASH, so an operator could relink from an
+unapproved state.
+Disposition: FIXED. The accepted hash is now the hardcoded
+APPROVED_BEFORE_STATE_HASH. A differing env value fails the
+expectedBeforeHashNotOverridden check and blocks apply. Verified PASS.
+
+H-2 (HIGH): Table and SECURITY DEFINER function ownership was not pinned to
+dhoip_owner; applying the DDL as another role could change the security
+boundary.
+Disposition: FIXED. ALTER TABLE/FUNCTION OWNER TO dhoip_owner is explicit, and a
+guard raises unless the table and all three functions are owned by dhoip_owner.
+Verified PASS.
+
+H-3 (HIGH): Atomic-audit capability was declared from existence + EXECUTE only,
+without verifying owner, RLS, triggers, policy roles, grants, or function
+properties.
+Disposition: FIXED. getAuditCapability now verifies:
+- table and function owner dhoip_owner;
+- ENABLE and FORCE RLS;
+- exactly one PERMISSIVE ALL policy named
+  maintenance_audit_events_owner_provision with roles exactly {dhoip_owner};
+- the UPDATE/DELETE, TRUNCATE, and reference-integrity triggers;
+- SECURITY DEFINER and search_path=dhoip, pg_temp;
+- no runtime-role table or function grants;
+- no PUBLIC (grantee 0) table grants;
+- the maintenance principal has no INSERT/UPDATE/DELETE unless it is the owner;
+- the function is resolved with pronargs = 15.
+Verified PASS on re-review.
+
+M-1 (MEDIUM): TLS used "require", which does not verify the server certificate.
+Disposition: FIXED. Apply/preflight/verify/reconcile require
+PGSSLMODE=verify-full or verify-ca with PGSSLROOTCERT. The connection uses
+rejectUnauthorized:true with the CA. Plaintext requires both
+PGSSLMODE=disable and an explicit local-only flag and cannot pass the apply
+gate.
+
+M-2 (MEDIUM): Approval/operator/recovery references could contain secrets or PII.
+Disposition: FIXED. references are rejected if they contain postgres URLs,
+user_/org_/sess_ IDs, sk_/sk- keys, bearer/basic credentials, JWTs, or emails.
+The test suite covers this.
+
+M-3 (MEDIUM): The append function trusted caller-supplied session/current user,
+and support events could reference an unrelated primary event.
+Disposition: FIXED. The function derives session_user and current_user inside
+the database. A BEFORE INSERT reference-integrity trigger requires a support
+event to reference the matching primary relink event (same change reference,
+target id/number, and succeeded result).
+
+M-4 (MEDIUM): The maintenance principal and least privilege were not asserted.
+Disposition: FIXED. Preflight and the transaction assert:
+- session_user is in DHOIP_ALLOWED_MAINTENANCE_PRINCIPALS (default postgres);
+- is_superuser = off;
+- BYPASSRLS is explicitly accepted with DHOIP_ACCEPT_BYPASSRLS=yes;
+- UPDATE on employees/employee_roles/employee_departments;
+- SELECT on roles/permissions/role_permissions.
+
+M-5 (MEDIUM): Post-commit verification failure could be read as an un-applied
+change.
+Disposition: FIXED. The apply output now states transaction=committed,
+applied=true, automaticallyReversed=false, and directs the operator to
+--reconcile. The client-error-after-commit path also carries that guidance.
+
+LOW findings addressed or documented:
+- Redaction broadened to org_/sess_/sk_/sk-/basic/JWT patterns.
+- External record is noted as mutable plaintext; the DB event is authoritative.
+- Evidence counts are derived from actual after-state and update count.
+- validateAuditEvent is called before every append (defense in depth).
+- Operator provenance remains pending_external_log_verification by design.
+- The local bootstrap dhoip_migrator LOGIN posture differs from production
+  NOLOGIN; the post-commit check encodes the verified production posture.
+
+3. SECURITY CHECKLIST
+---------------------
+
+[PASS] No hardcoded production secrets.
+[PASS] All database values parameterized; no SQL injection found.
+[PASS] Existing tables' RLS/FORCE RLS not weakened.
+[PASS] New audit table is FORCE RLS with an owner-only policy.
+[PASS] anon/authenticated/dhoip_app/service_role receive no new privileges.
+[PASS] postgres receives only SELECT + EXECUTE on the audit table/function, not
+       INSERT/UPDATE/DELETE.
+[PASS] Apply requires atomic audit unless two explicit opt-ins accept the
+       non-atomic external fallback.
+[PASS] Primary audit and employee update share one transaction.
+[PASS] Append-only triggers cover UPDATE, DELETE, and TRUNCATE.
+[PASS] SECURITY DEFINER has a fixed search_path and no PUBLIC/runtime grants.
+[PASS] Support events have referential integrity to the primary event.
+[PASS] Approved before-state hash is immutable.
+[PASS] TLS certificate verification is required for apply.
+[PASS] Reference values are screened for secrets/PII.
+[PASS] Maintenance principal, superuser, BYPASSRLS, and privileges are asserted.
+[PASS] Post-commit failure is reported as applied-not-reversed with recovery
+       guidance.
+[PASS] No Clerk ID, email, secret, authorization header, or raw response is
+       printed by the tooling.
+[PASS] Error messages are redacted.
+
+4. RESIDUAL RISKS
+-----------------
+
+1. Platform roles with BYPASSRLS or superuser can bypass RLS. This is an
+   accepted platform trust boundary, not an application-role grant. The design
+   records it explicitly rather than pretending RLS stops a platform admin.
+2. The external execution record is mutable plaintext outside the repository.
+   The database-atomic event is the authoritative record.
+3. role/permission definition tables cannot be explicitly locked with SELECT-only
+   privileges. SERIALIZABLE isolation, re-read, hash comparison, unique mapping,
+   and a maintenance window are the mitigation. Do not auto-retry serialization
+   failures.
+4. Operator provenance is pending until an external log/dashboard review records
+   the verified provenance event.
+5. The prepared DDL has not been applied, and no live database transaction was
+   run in this task. Live behavior and recovery remain to be proven under the
+   approved operational gate.
+
+5. REVIEW VERDICT
+-----------------
+
+Repository-level implementation security review: PASS.
+No CRITICAL findings. The HIGH findings were remediated and re-reviewed PASS.
+The MEDIUM findings were remediated. Residual risks are documented and are
+either accepted platform boundaries or external operational gates.
+
+This verdict does NOT authorize execution. The production cutover remains
+BLOCKED until the readiness gates in
+DHOIP-PRODUCTION-CUTOVER-READINESS.txt are satisfied.

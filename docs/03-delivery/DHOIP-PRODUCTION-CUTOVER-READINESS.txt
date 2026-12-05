@@ -1,0 +1,170 @@
+DHOIP-PRODUCTION-CUTOVER-READINESS
+==================================
+
+Date: 2026-12-05
+Authorization: REPOSITORY-LEVEL ENGINEERING ONLY
+Relink execution: NOT PERFORMED
+Production database connection: NONE
+Production changes: NONE
+
+1. FINAL RESULT
+---------------
+
+Repository remediation: READY.
+Production administrator identity cutover: BLOCKED.
+Execution authorization: NOT GRANTED.
+
+The engineering remediation is complete, tested, and independently reviewed.
+The production identity change cannot be executed yet because external
+operational and authorization gates remain open.
+
+2. GATE STATUS
+--------------
+
+G1. Production Clerk identity verified
+    Status: PASS (prior read-only verification report).
+    Evidence: docs/03-delivery/DHOIP-PRODUCTION-CLERK-IDENTITY-VERIFICATION.txt
+
+G2. Repository remediation implemented
+    Status: PASS.
+    Evidence:
+    - database/11-maintenance-audit/01-maintenance-audit.sql (prepared, not applied)
+    - scripts/maintenance/relink-core.mjs
+    - scripts/maintenance/relink-core.test.mjs
+    - scripts/maintenance/production-clerk-relink.mjs
+    - docs/03-delivery/PRODUCTION_CLERK_IDENTITY_RELINK_RUNBOOK.md
+
+G3. Automated tests
+    Status: PASS.
+    Evidence:
+    - maintenance:test: 17/17 passed.
+    - db:migrate:test: 4/4 passed.
+    - typecheck: PASS.
+    - full unit suite: 90 passed, 39 live tests skipped, 0 failed.
+    - node --check: PASS.
+    - fail-closed preflight with no DB environment: exit 1, no connection, no
+      secret output.
+
+G4. Independent security review
+    Status: PASS.
+    Evidence: docs/03-delivery/DHOIP-PRODUCTION-CUTOVER-SECURITY-REVIEW.txt
+    H-1/H-2/H-3 and MEDIUM findings were remediated and re-reviewed. No
+    CRITICAL findings.
+
+G5. Maintenance audit store applied and verified
+    Status: BLOCKED (DDL prepared, not applied).
+    Required: apply database/11-maintenance-audit/01-maintenance-audit.sql
+    through an approved owner-capable migration process and verify ownership,
+    FORCE RLS, owner-only policy, append-only/reference triggers, function
+    SECURITY DEFINER/search_path, no runtime-role grants, and postgres
+    SELECT+EXECUTE only.
+
+G6. Supabase recovery point established and independently verified
+    Status: BLOCKED.
+    Required: current backup/PITR coverage, a stable recovery reference, and an
+    independent restore verification in a disposable project/branch. A
+    historical migration dump is not sufficient.
+
+G7. Approval, operator, and recovery references
+    Status: BLOCKED.
+    Required: genuine approval/change reference, independently traceable
+    operator reference, and verified recovery-point reference.
+
+G8. Transport and maintenance principal approved
+    Status: BLOCKED.
+    Required: PGSSLMODE=verify-full with the project CA, an approved
+    DHOIP_ALLOWED_MAINTENANCE_PRINCIPALS value, and explicit
+    DHOIP_ACCEPT_BYPASSRLS=yes for the current direct postgres route (or an
+    owner-capable route instead).
+
+G9. Maintenance window and concurrency acceptance
+    Status: BLOCKED.
+    Required: approved window, second-person review, and acceptance of the
+    residual role/permission definition concurrency risk.
+
+G10. Vercel/Hostinger access decision
+    Status: BLOCKED.
+    Required: accept that the administrator's Vercel Development mapping is
+    replaced by the Hostinger Production mapping, or approve a separate
+    dual-identity design.
+
+G11. Separate execution authorization
+    Status: NOT GRANTED.
+    Required: a separate explicit authorization statement. Preparation and
+    readiness approval are not execution approval.
+
+3. WHY THE CUTOVER IS BLOCKED
+-----------------------------
+
+The remaining blockers are external facts and authorizations, not missing
+repository engineering:
+
+1. The append-only audit store exists only as prepared DDL; it has not been
+   applied by an approved owner-capable process.
+2. Current Supabase recovery/PITR coverage has not been established or
+   independently verified.
+3. No genuine approval, operator, or recovery references have been supplied.
+4. Certificate-verified TLS, the approved maintenance principal, and explicit
+   BYPASSRLS acceptance are not yet confirmed for the execution environment.
+5. The maintenance window, second-person review, and Vercel/Hostinger access
+   decision are not approved.
+6. Execution has not been separately authorized.
+
+4. WHAT WAS IMPLEMENTED
+-----------------------
+
+- A gated maintenance CLI with --status, --preflight, --apply, --verify and
+  --reconcile.
+- Immutable approved before-state hash enforcement.
+- Atomic primary audit insertion in the same transaction as the employee update.
+- Append-only, owner-owned, FORCE-RLS audit store with no runtime-role grants.
+- SECURITY DEFINER append function with a fixed search_path, database-derived
+  session/current user, and reference-integrity enforcement.
+- External execution-state journal and reconciliation after uncertain outcomes.
+- Certificate-verified TLS gating.
+- Maintenance-principal, superuser, BYPASSRLS, and privilege assertions.
+- Secret/PII rejection in references and redacted error output.
+- Post-commit verification, including role attributes and FORCE RLS.
+- Unit tests, a runbook, and recovery/rollback instructions.
+
+5. WHAT WAS DELIBERATELY NOT PERFORMED
+--------------------------------------
+
+- No administrator relink.
+- No production employee update.
+- No database connection in this task.
+- No DDL, migration, GRANT, REVOKE, SET ROLE, role, membership, or RLS change.
+- No Clerk configuration or account change.
+- No Vercel or Hostinger deployment or configuration change.
+- No Supabase reset, restore, or replacement.
+- No Git commit, push, reset, clean, stash, checkout, or discard.
+- No environment-file change.
+- No raw Clerk ID, email, secret, authorization header, or raw response printed.
+
+6. REQUIRED NEXT STEPS
+----------------------
+
+1. Apply and verify the maintenance-audit DDL through the approved owner-capable
+   migration process.
+2. Establish and independently verify the Supabase recovery point.
+3. Supply the approval, operator, and recovery references.
+4. Configure certificate-verified TLS and the approved principal; accept
+   BYPASSRLS explicitly if using the direct postgres route.
+5. Approve the maintenance window, second-person review, and Vercel/Hostinger
+   access tradeoff.
+6. Run:
+   npm run maintenance:preflight
+   and resolve every failed check.
+7. Obtain a separate explicit execution authorization.
+8. Only then run:
+   node scripts/maintenance/production-clerk-relink.mjs --apply
+   followed by --verify or --reconcile.
+
+7. FINAL STATEMENT
+------------------
+
+Repository remediation is complete and independently reviewed. The production
+administrator identity cutover is BLOCKED on the external gates above. No
+production data or configuration was changed by this task.
+
+FINAL RESULT: BLOCKED
