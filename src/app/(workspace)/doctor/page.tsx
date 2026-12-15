@@ -20,9 +20,7 @@ export default async function DoctorPage() {
     hasPermission(employee, PERMISSIONS.encounterRead) ||
     hasPermission(employee, PERMISSIONS.encounterCreate) ||
     hasPermission(employee, PERMISSIONS.encounterReadAll);
-  const hasClinicalDepartment =
-    employee.roleKeys.includes("system_admin") ||
-    employee.activeDepartmentIds.length > 0;
+  const hasClinicalDepartment = employee.activeDepartmentIds.length > 0;
   if (!canRead || !hasClinicalDepartment) {
     redirect("/access-denied");
   }

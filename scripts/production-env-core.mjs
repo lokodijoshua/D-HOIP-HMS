@@ -7,6 +7,7 @@ const FORBIDDEN_RUNTIME_ROLES = new Set([
   "supabase_read_only_user",
 ]);
 const SECURE_SSLMODES = new Set(["require", "verify-ca", "verify-full"]);
+const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
 function isNonEmpty(value) {
   return typeof value === "string" && value.trim().length > 0;
@@ -80,6 +81,44 @@ export function inspectProductionEnv(env = process.env, options = {}) {
       1,
       60,
     ),
+    staffWriteKeyIdPresent: isNonEmpty(env.STAFF_WRITE_KEY_ID),
+    staffWriteKeyIdFormat: UUID_PATTERN.test(env.STAFF_WRITE_KEY_ID ?? ""),
+    staffWriteSigningKeyValid: /^[0-9a-f]{64}$/.test(
+      env.STAFF_WRITE_SIGNING_KEY ?? "",
+    ),
+    provisioningSecretsAbsent: [
+      "MIGRATION_DATABASE_URL",
+      "PROVISIONING_ISSUER_DATABASE_URL",
+      "PROVISIONER_DATABASE_URL",
+      "BOOTSTRAP_DATABASE_URL",
+      "BOOTSTRAP_CLERK_USER_ID",
+      "BOOTSTRAP_EMPLOYEE_NUMBER",
+      "CLERK_PRODUCTION_PUBLISHABLE_KEY",
+      "CLERK_PRODUCTION_SECRET_KEY",
+      "DHOIP_PROVISIONING_ATTESTATION_KEY_ID",
+      "DHOIP_PROVISIONING_ATTESTATION_KEY",
+      "DHOIP_PROVISIONING_PII_KEY_ID",
+      "DHOIP_PROVISIONING_PII_KEY",
+      "DHOIP_PROVISIONING_TOKEN_FILE",
+      "DHOIP_RECEIPT_TOKEN_FILE",
+      "DHOIP_TARGET_CLERK_USER_ID",
+      "DHOIP_EMPLOYEE_NUMBER",
+      "DHOIP_APPROVAL_REFERENCE",
+      "DHOIP_TARGET_DEPLOYMENT_INSTANCE",
+      "DHOIP_EXPECTED_CLERK_INSTANCE",
+      "DHOIP_RECEIPT_TTL_SECONDS",
+      "DHOIP_EXECUTION_AUTHORIZED",
+      "DHOIP_ALLOW_INSECURE_LOCAL_DB",
+      "TEST_DATABASE_URL",
+      "TEST_DATABASE_ADMIN_URL",
+      "TEST_DATABASE_ISSUER_URL",
+      "TEST_DATABASE_PROVISIONER_URL",
+      "PGPASSWORD",
+    ].every((key) => !isNonEmpty(env[key])),
+    destructiveTestFlagsDisabled: [
+      "ALLOW_DESTRUCTIVE_DB_TESTS",
+      "STAGE_B_LIVE_TESTS",
+    ].every((key) => !isNonEmpty(env[key]) || env[key].trim() === "0"),
   };
 
   return {

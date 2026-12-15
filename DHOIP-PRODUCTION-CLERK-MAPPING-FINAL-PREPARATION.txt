@@ -1,0 +1,754 @@
+DHOIP-PRODUCTION-CLERK-MAPPING-FINAL-PREPARATION
+=================================================
+
+Authorization: INVESTIGATION AND PREPARATION ONLY
+Database changes: NONE
+Clerk mapping changes: NONE
+DDL/migrations/grants/role changes: NONE
+Application/Git/deployment changes: NONE
+
+1. VERIFIED FACTS AND EVIDENCE
+-------------------------------
+
+[VERIFIED] Existing administrator record:
+- Employee number: DHC-ADMIN-0001
+- Rows for that employee number: 1
+- Active rows: 1
+- Status: active
+- Active system_admin assignments: 1
+- Active role assignments: 1
+- Active permission count: 17
+- Active department assignments: 0
+- Employee number present: yes
+- Email present: yes
+- Other employee rows: 2
+
+[VERIFIED] Production Clerk identity mapping state:
+- Production mapping rows across all employees: 0
+- Production collision rows: 0
+- Existing administrator mapping matches the supplied Production identity: no
+- Existing mapping is therefore different from the Production identity.
+
+[VERIFIED] `dhoip.employees` mapping columns and constraints:
+- `clerk_user_id`: text, NOT NULL, no default.
+- `employee_number`: text, nullable, no default.
+- `email`: text, NOT NULL, default empty string.
+- `status`: text, NOT NULL, default 'active'.
+- `updated_at`: timestamptz, NOT NULL, default now().
+- Primary key: `employees_pkey` on `id`.
+- Status check: active, inactive, revoked only.
+- Unique index on `clerk_user_id`: `employees_clerk_user_id_key`.
+- Unique index on `employee_number`: `employees_employee_number_key`.
+
+[VERIFIED] The identity update requires only:
+- `clerk_user_id`
+- `updated_at`
+No other employee column needs to change.
+
+[VERIFIED] Existing audit table `dhoip.employee_audit_events`:
+- `id` uuid NOT NULL default gen_random_uuid().
+- `employee_id` uuid NOT NULL, FK to `dhoip.employees(id)` ON DELETE RESTRICT.
+- `actor_id` uuid NOT NULL, FK to `dhoip.employees(id)` ON DELETE RESTRICT.
+- `action` text NOT NULL; no database action allowlist/check constraint.
+- `detail` text NOT NULL.
+- `at` timestamptz NOT NULL default now().
+- No triggers.
+- RLS enabled and FORCE RLS enabled.
+- Authenticated INSERT policy requires the current employee and
+  `request.dhoip.manage_employees = 'true'`.
+- There is no maintenance/system actor convention.
+- Existing audit history has one distinct employee actor; no maintenance actor.
+
+[VERIFIED] SQL Editor / current database context based on prior read-only checks:
+- current_user: postgres
+- session_user: postgres
+- postgres is NOT a superuser.
+- postgres has BYPASSRLS.
+- postgres has CREATEROLE and CREATEDB.
+- postgres is a member of dhoip_owner with:
+  - admin_option = true
+  - inherit_option = false
+  - set_option = false
+- postgres cannot establish `SET ROLE dhoip_owner`.
+- postgres has SELECT and UPDATE on `dhoip.employees`.
+- postgres has SELECT and INSERT on `dhoip.employee_audit_events`.
+- postgres does NOT have CREATE on schema `dhoip`.
+- dhoip_owner is NOLOGIN, does not bypass RLS, and owns schema/table objects.
+- dhoip_migrator is NOLOGIN, disabled, and does not bypass RLS.
+
+[VERIFIED] `postgres` can perform a direct employee update, but this does not
+solve the audit-attribution requirement.
+
+2. WHY THE EXISTING AUDIT TABLE CANNOT TRUTHFULLY REPRESENT THE MAINTENANCE ACTOR
+----------------------------------------------------------------------------------
+
+[VERIFIED] `actor_id` is mandatory and must reference an employee.
+[VERIFIED] The audit insert policy requires the authenticated employee actor.
+[VERIFIED] No system, service, or maintenance actor exists in the employee model.
+[VERIFIED] `postgres` is not an employee and cannot be used as `actor_id`.
+[VERIFIED] Using DHC-ADMIN-0001 as actor would falsely attribute the database
+maintenance operation to the System Administrator.
+[VERIFIED] Using another employee as actor would also be false.
+[VERIFIED] `actor_id` cannot be null.
+[VERIFIED] There is no actor-type/source column to distinguish a human employee
+action from an external database maintenance action.
+
+Therefore the existing employee audit table cannot accurately record this
+operation without either:
+- creating/inventing an employee actor, or
+- falsely attributing the operation to an employee.
+
+Neither is authorized.
+
+3. CAN THE CURRENT SQL EDITOR CONTEXT EXECUTE A SAFE, NARROW TRANSACTION?
+-------------------------------------------------------------------------
+
+[BLOCKER] No safe auditable transaction can be completed using only the current
+SQL Editor `postgres` context as verified.
+
+Reasons:
+- `postgres` can update the employee mapping.
+- `postgres` has enough privileges to insert into the existing employee audit
+  table, but cannot supply a truthful employee `actor_id`.
+- `postgres` cannot create a maintenance audit table in schema `dhoip`.
+- `postgres` cannot SET ROLE to dhoip_owner according to catalog evidence.
+- No existing maintenance audit table exists.
+- No maintenance actor/principal exists.
+- Using BYPASSRLS or CREATEROLE to bypass the ownership model would weaken the
+  security model and is prohibited.
+
+[UNVERIFIED] The SQL Editor's exact session state was not directly inspected in
+this task; the stated `postgres` context is accepted from the prior read-only
+checks and is consistent with the local connection evidence.
+
+[BLOCKER] Dashboard access alone is not evidence of owner or superuser
+authorization.
+
+4. SEPARATE MAINTENANCE AUDIT TABLE
+------------------------------------
+
+[RECOMMENDED] A separate append-only maintenance audit table remains necessary
+if the operation is to record the actual external operator accurately.
+
+The table must be created and accessed through a separately approved
+owner-capable maintenance context. The current SQL Editor `postgres` context
+cannot create it and has no grant on it.
+
+Proposed name: `dhoip.maintenance_audit_events`.
+Proposed owner: `dhoip_owner`.
+Status: NOT CREATED.
+
+  create table dhoip.maintenance_audit_events (
+    id uuid primary key default gen_random_uuid(),
+
+    target_employee_id uuid not null
+      references dhoip.employees(id) on delete restrict,
+
+    operation text not null,
+    operator_type text not null,
+    operator_reference text not null,
+    approval_reference text not null,
+    change_reference text not null,
+    reason text not null,
+    execution_source text not null,
+    result text not null,
+
+    before_state_hash text not null,
+    after_state_hash text not null,
+    evidence jsonb not null default '{}'::jsonb,
+
+    occurred_at timestamptz not null default now(),
+
+    constraint maintenance_audit_events_operation_check
+      check (length(btrim(operation)) > 0),
+
+    constraint maintenance_audit_events_operator_type_check
+      check (operator_type in ('human', 'service', 'database-owner')),
+
+    constraint maintenance_audit_events_operator_reference_check
+      check (length(btrim(operator_reference)) > 0),
+
+    constraint maintenance_audit_events_approval_reference_check
+      check (length(btrim(approval_reference)) > 0),
+
+    constraint maintenance_audit_events_change_reference_check
+      check (length(btrim(change_reference)) > 0),
+
+    constraint maintenance_audit_events_reason_check
+      check (length(btrim(reason)) > 0),
+
+    constraint maintenance_audit_events_execution_source_check
+      check (execution_source in ('manual-sql', 'maintenance-script', 'application')),
+
+    constraint maintenance_audit_events_result_check
+      check (result in ('succeeded', 'failed')),
+
+    constraint maintenance_audit_events_before_hash_check
+      check (before_state_hash ~ '^[0-9a-f]{64}$'),
+
+    constraint maintenance_audit_events_after_hash_check
+      check (after_state_hash ~ '^[0-9a-f]{64}$'),
+
+    constraint maintenance_audit_events_distinct_hash_check
+      check (before_state_hash <> after_state_hash),
+
+    constraint maintenance_audit_events_evidence_object_check
+      check (jsonb_typeof(evidence) = 'object')
+  );
+
+  create unique index maintenance_audit_events_change_reference_key
+    on dhoip.maintenance_audit_events (change_reference);
+
+  create index maintenance_audit_events_target_at_idx
+    on dhoip.maintenance_audit_events (target_employee_id, occurred_at);
+
+Ownership/RLS/grants proposal:
+
+  alter table dhoip.maintenance_audit_events enable row level security;
+  alter table dhoip.maintenance_audit_events force row level security;
+
+  revoke all on table dhoip.maintenance_audit_events
+    from public, anon, authenticated, dhoip_app, service_role;
+
+  create policy maintenance_audit_events_owner_all
+    on dhoip.maintenance_audit_events
+    for all
+    to dhoip_owner
+    using (true)
+    with check (true);
+
+No application role receives access. `postgres` does not receive access merely
+because it has BYPASSRLS; table privileges are still required.
+
+5. EXACT TRANSACTION FOR REVIEW - NOT EXECUTED
+-----------------------------------------------
+
+Status: [BLOCKER] Requires an approved owner-capable maintenance connection.
+Do not execute through the current SQL Editor `postgres` context.
+
+  -- APPROVED OWNER-CAPABLE MAINTENANCE CONNECTION ONLY.
+  BEGIN;
+  SET TRANSACTION ISOLATION LEVEL SERIALIZABLE;
+  SET LOCAL ROLE dhoip_owner;
+  SET LOCAL search_path = dhoip, pg_catalog;
+
+  -- Optional strict maintenance window:
+  -- LOCK TABLE dhoip.employee_roles, dhoip.employee_departments
+  --   IN SHARE ROW EXCLUSIVE MODE;
+
+  SELECT pg_advisory_xact_lock(748291);
+
+  -- Secure local values, never printed:
+  -- :prod_clerk_id
+  -- :old_clerk_id
+  -- :operator_reference
+  -- :approval_reference
+  -- :change_reference
+
+  SET LOCAL app.prod_clerk_id = :'prod_clerk_id';
+  SET LOCAL app.old_clerk_id = :'old_clerk_id';
+  SET LOCAL app.operator_reference = :'operator_reference';
+  SET LOCAL app.approval_reference = :'approval_reference';
+  SET LOCAL app.change_reference = :'change_reference';
+
+  DO $maintenance$
+  DECLARE
+    v_target_id uuid;
+    v_target_count int;
+    v_old_mapping text;
+    v_employee_number text;
+    v_email text;
+    v_status text;
+    v_before_hash text;
+    v_after_hash text;
+    v_updated int;
+    v_collision_count int;
+    v_prod text := current_setting('app.prod_clerk_id');
+    v_old text := current_setting('app.old_clerk_id');
+  BEGIN
+    SELECT count(*)::int
+      INTO v_target_count
+    FROM dhoip.employees
+    WHERE employee_number = 'DHC-ADMIN-0001'
+      AND status = 'active';
+
+    IF v_target_count <> 1 THEN
+      RAISE EXCEPTION 'Expected exactly one active DHC-ADMIN-0001 employee; found %', v_target_count;
+    END IF;
+
+    SELECT
+      id, clerk_user_id, employee_number, email, status
+    INTO
+      v_target_id, v_old_mapping, v_employee_number, v_email, v_status
+    FROM dhoip.employees
+    WHERE employee_number = 'DHC-ADMIN-0001'
+      AND status = 'active'
+    FOR UPDATE;
+
+    IF v_target_id IS NULL THEN
+      RAISE EXCEPTION 'Target employee is missing or inactive.';
+    END IF;
+
+    IF v_old_mapping IS DISTINCT FROM v_old THEN
+      RAISE EXCEPTION 'Existing Clerk mapping changed since verification.';
+    END IF;
+
+    IF v_old_mapping = v_prod THEN
+      RAISE EXCEPTION 'Target is already mapped to the supplied Production identity.';
+    END IF;
+
+    SELECT count(*)::int
+      INTO v_collision_count
+    FROM dhoip.employees
+    WHERE clerk_user_id = v_prod
+      AND id <> v_target_id;
+
+    IF v_collision_count <> 0 THEN
+      RAISE EXCEPTION 'Production identity is already mapped to another employee.';
+    END IF;
+
+    IF NOT EXISTS (
+      SELECT 1
+      FROM dhoip.employee_roles er
+      JOIN dhoip.roles r ON r.id = er.role_id
+      WHERE er.employee_id = v_target_id
+        AND er.revoked_at IS NULL
+        AND r.key = 'system_admin'
+        AND r.active
+    ) THEN
+      RAISE EXCEPTION 'Target lacks an active system_admin role.';
+    END IF;
+
+    v_before_hash := encode(
+      pg_catalog.sha256(
+        convert_to(
+          jsonb_build_object(
+            'v', 1,
+            'employee_id', v_target_id::text,
+            'employee_number', v_employee_number,
+            'email', v_email,
+            'status', v_status,
+            'clerk_user_id', v_old_mapping,
+            'roles', coalesce((
+              SELECT jsonb_agg(r.key ORDER BY r.key)
+              FROM dhoip.employee_roles er
+              JOIN dhoip.roles r ON r.id = er.role_id
+              WHERE er.employee_id = v_target_id
+                AND er.revoked_at IS NULL
+                AND r.active
+            ), '[]'::jsonb),
+            'departments', coalesce((
+              SELECT jsonb_agg(ed.department_id::text ORDER BY ed.department_id)
+              FROM dhoip.employee_departments ed
+              WHERE ed.employee_id = v_target_id
+                AND ed.revoked_at IS NULL
+            ), '[]'::jsonb),
+            'permissions', coalesce((
+              SELECT jsonb_agg(rp.permission_key ORDER BY rp.permission_key)
+              FROM dhoip.employee_roles er
+              JOIN dhoip.role_permissions rp ON rp.role_id = er.role_id
+              WHERE er.employee_id = v_target_id
+                AND er.revoked_at IS NULL
+            ), '[]'::jsonb)
+          )::text,
+          'UTF8'
+        )
+      ),
+      'hex'
+    );
+
+    IF v_before_hash !~ '^[0-9a-f]{64}$' THEN
+      RAISE EXCEPTION 'Before-state hash is not canonical SHA-256 hex.';
+    END IF;
+
+    UPDATE dhoip.employees
+    SET
+      clerk_user_id = v_prod,
+      updated_at = now()
+    WHERE id = v_target_id
+      AND clerk_user_id = v_old_mapping;
+
+    GET DIAGNOSTICS v_updated = ROW_COUNT;
+
+    IF v_updated <> 1 THEN
+      RAISE EXCEPTION 'Expected exactly one employee update; updated % rows.', v_updated;
+    END IF;
+
+    v_after_hash := encode(
+      pg_catalog.sha256(
+        convert_to(
+          jsonb_build_object(
+            'v', 1,
+            'employee_id', v_target_id::text,
+            'employee_number', v_employee_number,
+            'email', v_email,
+            'status', v_status,
+            'clerk_user_id', v_prod,
+            'roles', coalesce((
+              SELECT jsonb_agg(r.key ORDER BY r.key)
+              FROM dhoip.employee_roles er
+              JOIN dhoip.roles r ON r.id = er.role_id
+              WHERE er.employee_id = v_target_id
+                AND er.revoked_at IS NULL
+                AND r.active
+            ), '[]'::jsonb),
+            'departments', coalesce((
+              SELECT jsonb_agg(ed.department_id::text ORDER BY ed.department_id)
+              FROM dhoip.employee_departments ed
+              WHERE ed.employee_id = v_target_id
+                AND ed.revoked_at IS NULL
+            ), '[]'::jsonb),
+            'permissions', coalesce((
+              SELECT jsonb_agg(rp.permission_key ORDER BY rp.permission_key)
+              FROM dhoip.employee_roles er
+              JOIN dhoip.role_permissions rp ON rp.role_id = er.role_id
+              WHERE er.employee_id = v_target_id
+                AND er.revoked_at IS NULL
+            ), '[]'::jsonb)
+          )::text,
+          'UTF8'
+        )
+      ),
+      'hex'
+    );
+
+    IF v_after_hash !~ '^[0-9a-f]{64}$' THEN
+      RAISE EXCEPTION 'After-state hash is not canonical SHA-256 hex.';
+    END IF;
+
+    IF v_before_hash = v_after_hash THEN
+      RAISE EXCEPTION 'Before and after state hashes are identical.';
+    END IF;
+
+    IF EXISTS (
+      SELECT 1
+      FROM dhoip.employees
+      WHERE clerk_user_id = v_prod
+        AND id <> v_target_id
+    ) THEN
+      RAISE EXCEPTION 'Production identity collision appeared during the transaction.';
+    END IF;
+
+    IF EXISTS (
+      SELECT 1
+      FROM dhoip.employees
+      WHERE id = v_target_id
+        AND clerk_user_id = v_old_mapping
+    ) THEN
+      RAISE EXCEPTION 'Previous mapping still resolves after the update.';
+    END IF;
+
+    INSERT INTO dhoip.maintenance_audit_events (
+      target_employee_id,
+      operation,
+      operator_type,
+      operator_reference,
+      approval_reference,
+      change_reference,
+      reason,
+      execution_source,
+      result,
+      before_state_hash,
+      after_state_hash,
+      evidence
+    ) VALUES (
+      v_target_id,
+      'employee.clerk_identity.relink',
+      'human',
+      current_setting('app.operator_reference'),
+      current_setting('app.approval_reference'),
+      current_setting('app.change_reference'),
+      'One-time System Administrator Clerk identity relink approved by owner.',
+      'manual-sql',
+      'succeeded',
+      v_before_hash,
+      v_after_hash,
+      jsonb_build_object(
+        'target_employee_number', 'DHC-ADMIN-0001',
+        'target_active', true,
+        'system_admin_role', true,
+        'collision_count', 0,
+        'row_update_count', 1
+      )
+    );
+
+    IF NOT EXISTS (
+      SELECT 1
+      FROM dhoip.maintenance_audit_events
+      WHERE change_reference = current_setting('app.change_reference')
+    ) THEN
+      RAISE EXCEPTION 'Maintenance audit record was not written.';
+    END IF;
+  END
+  $maintenance$;
+
+  COMMIT;
+
+Transaction properties:
+- Exact target row is locked.
+- Active employee and active system_admin are rechecked.
+- Existing mapping is rechecked.
+- Production collision is rechecked.
+- Only `clerk_user_id` and `updated_at` are updated.
+- Exactly one update is required.
+- Hashes are computed inside PostgreSQL from actual state.
+- Maintenance audit is inserted atomically with the update.
+- `change_reference` is unique and idempotent.
+- Any failure aborts both changes.
+
+Known limitation:
+- The transaction cannot run through the current SQL Editor `postgres`
+  context because it cannot SET ROLE to dhoip_owner or create/grant access to
+  the new table.
+- If execution uses a superuser/BYPASSRLS role instead, the trust boundary is
+  broader and must be explicitly approved; it is not the recommended path.
+
+6. PRE-EXECUTION VERIFICATION QUERIES
+-------------------------------------
+
+[RECOMMENDED] Run these read-only checks first. Do not print the supplied
+Production identifier.
+
+Connection/context:
+
+  begin transaction read only;
+  select current_user, session_user, current_setting('is_superuser') as is_superuser;
+
+  select rolname, rolsuper, rolbypassrls, rolcanlogin, rolinherit
+  from pg_roles where rolname = current_user;
+
+  select r.rolname as owner_role, m.rolname as member_role,
+         am.admin_option, am.inherit_option, am.set_option
+  from pg_auth_members am
+  join pg_roles r on r.oid = am.roleid
+  join pg_roles m on m.oid = am.member
+  where m.rolname = current_user and r.rolname = 'dhoip_owner';
+
+  select
+    pg_has_role(current_user, 'dhoip_owner', 'MEMBER') as member_owner,
+    pg_has_role(current_user, 'dhoip_owner', 'USAGE') as usage_owner,
+    has_schema_privilege(current_user, 'dhoip', 'USAGE') as schema_usage,
+    has_schema_privilege(current_user, 'dhoip', 'CREATE') as schema_create;
+
+Target and mapping:
+
+  with target as (
+    select id, status, employee_number, email, clerk_user_id
+    from dhoip.employees
+    where employee_number = 'DHC-ADMIN-0001'
+  )
+  select
+    count(*) = 1 as exactly_one_target,
+    bool_and(status = 'active') as target_active,
+    bool_and(employee_number is not null and length(btrim(employee_number)) > 0) as employee_number_present,
+    bool_and(email is not null and length(btrim(email)) > 0) as email_present,
+    bool_and(clerk_user_id is distinct from :'prod_clerk_id') as existing_mapping_differs
+  from target;
+
+  select
+    count(*) = 0 as production_identity_unmapped,
+    count(*) filter (where employee_number is distinct from 'DHC-ADMIN-0001') = 0 as no_collision
+  from dhoip.employees
+  where clerk_user_id = :'prod_clerk_id';
+
+  select exists (
+    select 1
+    from dhoip.employees e
+    join dhoip.employee_roles er on er.employee_id = e.id and er.revoked_at is null
+    join dhoip.roles r on r.id = er.role_id and r.key = 'system_admin' and r.active
+    where e.employee_number = 'DHC-ADMIN-0001'
+      and e.status = 'active'
+  ) as active_system_admin_present;
+
+Schema and audit objects:
+
+  select column_name, data_type, is_nullable, column_default
+  from information_schema.columns
+  where table_schema = 'dhoip' and table_name = 'employees'
+    and column_name in ('clerk_user_id','employee_number','email','status','updated_at')
+  order by ordinal_position;
+
+  select indexname, indexdef
+  from pg_indexes
+  where schemaname = 'dhoip' and tablename = 'employees'
+    and indexname = 'employees_clerk_user_id_key';
+
+  select to_regclass('dhoip.maintenance_audit_events') as maintenance_table;
+
+  select c.relname, pg_get_userbyid(c.relowner) as owner,
+         c.relrowsecurity, c.relforcerowsecurity
+  from pg_class c join pg_namespace n on n.oid = c.relnamespace
+  where n.nspname = 'dhoip'
+    and c.relname in ('employee_audit_events','maintenance_audit_events');
+
+  rollback;
+
+[BLOCKER] Do not proceed unless:
+- exactly one active target exists;
+- production identity mapping rows = 0 and collision = 0;
+- existing mapping differs;
+- active system_admin exists;
+- the maintenance audit table exists with intended owner/RLS;
+- the execution role can legitimately create/access/own the objects;
+- an approved operator/approval/change reference exists;
+- a current backup/recovery owner is confirmed.
+
+7. POST-EXECUTION VERIFICATION QUERIES
+-------------------------------------
+
+[RECOMMENDED] Run read-only after commit. Do not print identifiers.
+
+  -- Production mapping resolves to exactly one employee.
+  select count(*) = 1 as production_maps_exactly_one
+  from dhoip.employees
+  where clerk_user_id = :'prod_clerk_id';
+
+  -- That employee is DHC-ADMIN-0001 and remains active.
+  select
+    bool_and(employee_number = 'DHC-ADMIN-0001') as maps_target,
+    bool_and(status = 'active') as target_active
+  from dhoip.employees
+  where clerk_user_id = :'prod_clerk_id';
+
+  -- Old mapping is gone.
+  select count(*) = 0 as old_mapping_cleared
+  from dhoip.employees
+  where clerk_user_id = :'old_clerk_id';
+
+  -- system_admin remains active.
+  select exists (
+    select 1
+    from dhoip.employees e
+    join dhoip.employee_roles er on er.employee_id = e.id and er.revoked_at is null
+    join dhoip.roles r on r.id = er.role_id and r.key = 'system_admin' and r.active
+    where e.employee_number = 'DHC-ADMIN-0001'
+      and e.status = 'active'
+  ) as system_admin_preserved;
+
+  -- Audit record exists and is unique for the approved change reference.
+  select
+    count(*) = 1 as maintenance_audit_exists,
+    bool_and(result = 'succeeded') as result_succeeded,
+    bool_and(operator_reference = :'operator_reference') as operator_recorded,
+    bool_and(approval_reference = :'approval_reference') as approval_recorded
+  from dhoip.maintenance_audit_events
+  where change_reference = :'change_reference';
+
+  -- Recompute the after-state hash from current state and compare with stored.
+  -- Use the same canonical JSON expression as the transaction.
+  -- Compare only; do not update.
+
+  -- No other employee records changed:
+  select
+    count(*)::int as other_employee_count,
+    md5(coalesce(string_agg(
+      id::text || '|' || coalesce(employee_number, '') || '|' ||
+      coalesce(email, '') || '|' || status || '|' || clerk_user_id,
+      ';' order by id
+    ), '')) as other_employees_hash
+  from dhoip.employees
+  where employee_number is distinct from 'DHC-ADMIN-0001';
+
+  -- Compare target profile/role/department/permission hashes captured before
+  -- and after. Use hashes only; no raw Clerk identifiers.
+
+[RECOMMENDED] Post-execution acceptance requires:
+- exactly one production mapping;
+- target is DHC-ADMIN-0001 and active;
+- system_admin preserved;
+- old mapping absent;
+- employee number, email, status, roles, permissions, and department
+  assignments unchanged;
+- audit record exists and operator/approval references match the approved
+  external record;
+- after hash recomputes identically;
+- other employee row/assignment hashes unchanged.
+
+8. ROLLBACK AND RECOVERY
+------------------------
+
+[RECOMMENDED] Atomicity:
+- Any precondition failure aborts before the update.
+- Any update row-count failure aborts.
+- Any hash/role/collision failure aborts.
+- Any audit insert failure rolls back the employee update.
+- Any commit failure leaves neither the mapping change nor the audit row.
+- No partial mapping or partial audit state should exist.
+
+[RECOMMENDED] Recovery:
+- Take/confirm a current backup before execution.
+- Preserve the existing audit and maintenance records; do not delete history.
+- If post-commit verification fails, stop and preserve evidence. Do not
+  automatically reverse the mapping; obtain separate approval for a corrective
+  write.
+- If a restore is required, use only an approved backup/restore procedure and
+  do not use the runtime account.
+- Keep the production Clerk identity private in all logs and reports.
+
+9. REMAINING UNCERTAINTIES
+--------------------------
+
+[UNVERIFIED] Exact SQL Editor execution role and transaction context were not
+inspected directly; the `postgres` context is accepted from prior read-only
+checks.
+
+[BLOCKER] Current SQL Editor context cannot create the maintenance audit table
+or SET ROLE to dhoip_owner, and has no grant on the proposed table.
+
+[UNVERIFIED] Whether a separately approved owner-capable maintenance role or
+temporary administrative connection can be provisioned without weakening the
+runtime model.
+
+[UNVERIFIED] Clerk Production account configuration, including verified primary
+email and intended instance, was not rechecked in the Clerk Dashboard.
+
+[UNVERIFIED] The actual external maintenance operator identity and owner
+approval/change reference have not been supplied or independently verified.
+
+[UNVERIFIED] Strict concurrency of role/department assignments requires a
+maintenance window or assignment-table locking.
+
+[VERIFIED] Platform roles with BYPASSRLS/superuser can bypass RLS; this is a
+platform trust boundary, not an application-role permission.
+
+[RECOMMENDED] Do not execute the mapping transaction until the execution-role,
+audit-table, operator-provenance, and approval gates are resolved.
+
+10. RECOMMENDED EXECUTION METHOD
+--------------------------------
+
+[RECOMMENDED] Do not use the current SQL Editor `postgres` context for the
+mapping transaction.
+
+[RECOMMENDED] Use a separately approved, temporary, least-privilege
+owner-capable maintenance connection, or an approved owner-capable SQL Editor
+session if its preflight proves the required CREATE/SET/owner privileges.
+
+[RECOMMENDED] Use the current SQL Editor only for read-only preflight and
+verification unless it is proven to be owner-capable.
+
+[RECOMMENDED] Do not use dhoip_app, BYPASSRLS as a substitute for ownership, or
+dhoip_migrator for the maintenance operation.
+
+[RECOMMENDED] Create the maintenance audit table and its owner/RLS/grants only
+through a separately approved migration or maintenance process.
+
+[RECOMMENDED] The final execution remains blocked until:
+- an owner-capable path exists;
+- the maintenance audit table exists;
+- operator/approval/change references are approved;
+- backup and recovery ownership are confirmed.
+
+11. FILE/CHANGE CONFIRMATION
+----------------------------
+
+No persistent database changes were made.
+No UPDATE, INSERT, DELETE, DDL, migration, grant, revocation, role change, or
+relinking transaction was executed.
+No Clerk mapping, employee record, role, permission, department, or status was
+changed.
+No application source, environment file, Git history, or deployment was changed.
+
+Only this report file was created.
+
+STOP.

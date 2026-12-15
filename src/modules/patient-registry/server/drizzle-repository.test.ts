@@ -23,8 +23,20 @@ const adminClient = live
   ? postgres(testAdminUrl!, { max: 1, prepare: false })
   : undefined;
 
+async function asOwner<T>(fn: (tx: any) => Promise<T>): Promise<T> {
+  return adminClient!.begin(async (tx) => {
+    await tx.unsafe("set local role dhoip_owner");
+    return fn(tx);
+  });
+}
+
 const NOW = new Date("2026-06-15T10:00:00.000Z");
-const ACTOR = {
+const ACTOR: {
+  subject: string;
+  label: string;
+  employeeId?: string;
+  departmentIds?: string[];
+} = {
   subject: "user_test_patient_registry",
   label: "Test Registry Employee",
 };
@@ -61,11 +73,30 @@ describe.skipIf(!live)("Drizzle patient registry repository", () => {
       truncate table dhoip.patient_submission_idempotency, dhoip.patient_audit_events,
         dhoip.patients, dhoip.hospital_id_sequences restart identity cascade
     `;
-    await adminClient!`
+    const [actorEmployee] = await asOwner<Array<{ id: string }>>((tx) => tx`
       insert into dhoip.employees (clerk_user_id, first_name, last_name, status)
       values (${ACTOR.subject}, 'Test', 'Employee', 'active')
       on conflict (clerk_user_id) do update set status = 'active'
-    `;
+      returning id
+    `);
+    ACTOR.employeeId = actorEmployee.id;
+    const [department] = await asOwner<Array<{ id: string }>>((tx) => tx`
+      insert into dhoip.departments (code, name, active)
+      values ('TEST-REG', 'Test Registry Department', true)
+      on conflict (code) do update set active = true
+      returning id
+    `);
+    ACTOR.departmentIds = [department.id];
+    await asOwner((tx) => tx`
+      insert into dhoip.employee_departments (employee_id, department_id)
+      select e.id, ${department.id}
+      from dhoip.employees e
+      where e.clerk_user_id = ${ACTOR.subject}
+        and not exists (
+          select 1 from dhoip.employee_departments ed
+          where ed.employee_id = e.id and ed.department_id = ${department.id} and ed.revoked_at is null
+        )
+    `);
     await adminClient!`
       insert into dhoip.permissions (key, description) values
         ('patient.search', 'Search patient records'),
@@ -92,7 +123,7 @@ describe.skipIf(!live)("Drizzle patient registry repository", () => {
       where r.key = 'test-registrar'
       on conflict do nothing
     `;
-    await adminClient!`
+    await asOwner((tx) => tx`
       insert into dhoip.employee_roles (employee_id, role_id)
       select e.id, r.id
       from dhoip.employees e, dhoip.roles r
@@ -101,7 +132,7 @@ describe.skipIf(!live)("Drizzle patient registry repository", () => {
           select 1 from dhoip.employee_roles er
           where er.employee_id = e.id and er.role_id = r.id and er.revoked_at is null
         )
-    `;
+    `);
   });
 
   afterAll(async () => {
@@ -271,9 +302,9 @@ describe.skipIf(!live)("Drizzle patient registry repository", () => {
   });
 
   it("denies patient reads when the employee is inactive", async () => {
-    await adminClient!`
+    await asOwner((tx) => tx`
       update dhoip.employees set status = 'inactive' where clerk_user_id = ${ACTOR.subject}
-    `;
+    `);
 
     const service = createPatientRegistryService(
       new DrizzlePatientRepository(getDb(), ACTOR),

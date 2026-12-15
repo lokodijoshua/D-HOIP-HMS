@@ -1,0 +1,379 @@
+DHOIP-PRODUCTION-CONTROLLED-BOOTSTRAP-INVESTIGATION
+====================================================
+
+Status: READ-ONLY INVESTIGATION
+Database writes: NONE
+Application changes: NONE
+Clerk changes: NONE
+Git/deployment changes: NONE
+
+1. EXECUTIVE CONCLUSION
+------------------------
+
+[SRC] The existing controlled bootstrap is a first-administrator creator, not
+an identity-relink mechanism.
+
+[SRC] It always creates a new employee row and a new system_admin role
+assignment.
+
+[TEST] It refuses replay after any active system_admin assignment exists and
+serializes concurrent attempts so only one succeeds.
+
+[SRC] It cannot target an existing employee and cannot update only
+`employees.clerk_user_id`.
+
+[DB] The existing administrator has one bootstrap audit event, self-attributed
+to the created employee.
+
+Decision: BLOCKED for using the existing bootstrap to transition the existing
+DHC-ADMIN-0001 employee to the Production Clerk identity. The bootstrap cannot
+perform the required operation without changing its fundamental behavior.
+
+A separate one-time maintenance transition remains CONDITIONAL, not safe to
+execute, because the required owner-capable execution and auditable external
+operator path are still unresolved.
+
+2. EXACT BOOTSTRAP EXECUTION FLOW
+----------------------------------
+
+### Entry point
+
+[SRC] `package.json`:
+- `bootstrap:admin` -> `node scripts/bootstrap-admin.mjs`
+
+[SRC] There is no bootstrap HTTP route, page, server action, or webhook.
+
+[TEST] `tests/e2e/public-auth.spec.ts` verifies `/bootstrap` returns 404.
+
+### Script flow
+
+[SRC] `scripts/bootstrap-admin.mjs`:
+
+1. Reads:
+   - `BOOTSTRAP_DATABASE_URL`
+   - `BOOTSTRAP_CLERK_USER_ID`
+   - `CLERK_SECRET_KEY`
+   - `BOOTSTRAP_EMPLOYEE_NUMBER`
+2. Fails if any is missing.
+3. Validates the Clerk identifier format.
+4. Calls `verifyClerkUser`.
+5. Opens a `postgres` client to the bootstrap database URL with `max: 1` and
+   `prepare: false`.
+6. Calls `bootstrapFirstAdmin(sql, clerk, employeeNumber)`.
+7. Prints only: `First administrator provisioned.`
+
+### Clerk verification
+
+[SRC] `verifyClerkUser` in `scripts/bootstrap-admin-core.mjs`:
+- Calls Clerk Backend API `/v1/users/{id}` with the server secret.
+- Requires returned `id` to match.
+- Requires a primary email address.
+- Requires primary email verification status `verified`.
+- Returns normalized email, first name, and last name.
+
+[SRC] The browser never receives the secret; there is no public bootstrap route.
+
+### Database transaction
+
+[SRC] `bootstrapFirstAdmin` in `scripts/bootstrap-admin-core.mjs`:
+
+1. `sql.begin` starts a transaction.
+2. `set local role dhoip_owner`.
+3. Takes advisory transaction lock `293270931793`.
+4. Counts active `system_admin` assignments across all employees.
+5. Rejects if any exists:
+   `A first administrator already exists; bootstrap is closed.`
+6. Rejects duplicate `employees.clerk_user_id`.
+7. Loads an active `system_admin` role.
+8. Inserts a new `dhoip.employees` row with:
+   - Clerk identity
+   - employee number
+   - first/last name
+   - verified primary email
+   - `active` status
+9. Inserts `employee_roles` for `system_admin`.
+10. Inserts `employee_audit_events` with:
+    - `employee_id` = new employee
+    - `actor_id` = same new employee
+    - `action` = `employee.bootstrap`
+    - detail = first-administrator bootstrap text
+11. Returns the new employee ID.
+
+[SRC] No department assignment is created.
+[SRC] No permission rows are copied; permissions are derived from the
+`system_admin` role through `role_permissions`.
+
+3. RELEVANT FILES AND FUNCTIONS
+--------------------------------
+
+[SRC] Implementation:
+- `package.json`
+- `scripts/bootstrap-admin.mjs`
+- `scripts/bootstrap-admin-core.mjs`
+  - `verifyClerkUser`
+  - `bootstrapFirstAdmin`
+
+[SRC] Related application identity and staff code:
+- `src/server/auth/clerk.ts`
+- `src/server/auth/clerk-admin.ts`
+- `src/server/auth/staff.ts`
+- `src/modules/staff/server/service.ts`
+- `src/server/db/schema/staff.ts`
+- `src/server/db/transaction.ts`
+
+[TEST] Tests:
+- `src/modules/staff/server/bootstrap.test.ts`
+- `tests/e2e/public-auth.spec.ts`
+
+[DOC] Documentation:
+- `docs/03-delivery/FIRST_PRODUCTION_ADMIN_RUNBOOK.md`
+- `docs/03-delivery/FIRST_ADMIN_AND_LOCAL_BOOTSTRAP.md`
+- `docs/03-delivery/CLERK_PRODUCTION_SETUP_RUNBOOK.md`
+- `docs/03-delivery/V1_0_PRODUCTION_READINESS_REPORT.md`
+
+[DB] Observed database facts:
+- exactly one employee for DHC-ADMIN-0001
+- employee active
+- one active system_admin assignment
+- one `employee.bootstrap` audit event
+- the bootstrap audit event is self-attributed
+- two `employee.created` audit events exist
+- no maintenance audit table exists
+
+4. ONE-TIME AND AUTHORIZATION SAFEGUARDS
+-----------------------------------------
+
+[SRC] One-time behavior:
+- Refuses when any active `system_admin` assignment exists.
+- Advisory lock serializes concurrent attempts.
+- Duplicate Clerk identity check.
+- Unique index on `employees.clerk_user_id`.
+- Unique index on `employees.employee_number`.
+- Unique active role assignments.
+- Single database transaction.
+
+[TEST] Replay test:
+- First bootstrap succeeds.
+- Second bootstrap with a different Clerk identity is rejected.
+- Exactly one active system_admin remains.
+- Exactly one employee.bootstrap audit event exists.
+
+[TEST] Concurrency test:
+- Two concurrent bootstrap calls.
+- Exactly one succeeds.
+- One employee row remains.
+
+[SRC] Authorization:
+- The script requires the administrative bootstrap database URL and Clerk secret.
+- There is no web route.
+- No browser access exists.
+- But the script has no human approval token, no operator identity, no external
+  approval reference, and no second-person control.
+- Access to the administrative environment and secrets is the only gate.
+
+[SRC] This is not an application-authenticated administrative action. It is a
+controlled operations CLI.
+
+5. CAN THE EXISTING BOOTSTRAP TRANSITION THE EXISTING EMPLOYEE?
+----------------------------------------------------------------
+
+[SRC] No.
+
+Reasons:
+- It creates a new employee.
+- It does not accept an existing employee ID.
+- It does not update `employees.clerk_user_id`.
+- It closes itself when any system_admin exists.
+- It writes a self-attributed employee.bootstrap audit event for the new
+  employee, not for the existing administrator.
+- It cannot preserve the existing employee record because it does not use it.
+
+The existing DHC-ADMIN-0001 employee already has an active system_admin role,
+so the bootstrap would reject immediately.
+
+[TEST] The replay test confirms that a second bootstrap cannot create another
+administrator.
+
+[SRC] Re-purposing the bootstrap would require changing its behavior:
+- target existing employee
+- update mapping only
+- preserve record and assignments
+- introduce a different authorization/approval model
+- introduce truthful external maintenance audit
+This is a new mechanism, not the existing bootstrap.
+
+6. RLS AND DATABASE PRIVILEGE ANALYSIS
+---------------------------------------
+
+[SRC] The bootstrap operates through a separate administrative
+`BOOTSTRAP_DATABASE_URL`, never the application runtime URL.
+[SRC] It sets `local role dhoip_owner`.
+[SRC] The bootstrap inserts are subject to the owner context.
+[SRC] The application runtime `dhoip_app` is not involved.
+[SRC] There is no public bootstrap route.
+[SRC] No service-role key is used.
+[SRC] No RLS disabling is present.
+
+[DOC] The runbook prohibits using the Next.js runtime URL for bootstrap and
+prohibits public bootstrap routes.
+
+[INFERENCE] The bootstrap is secure only if the administrative environment and
+secret are controlled. It is not a general maintenance interface.
+
+[UNVERIFIED] The current managed execution path cannot preserve the existing
+dhoip_owner membership grantor while enabling SET, so a new bootstrap execution
+cannot be assumed safe from the current `postgres` connection.
+
+7. AUDITABILITY AND ROLLBACK
+-----------------------------
+
+[SRC] The audit record is written in the same transaction as employee and role
+creation.
+[SRC] The audit actor is the newly created employee itself.
+[SRC] The audit action is `employee.bootstrap`.
+[DB] One bootstrap event exists and is self-attributed.
+[SRC] There is no external operator identity, approval reference, execution
+source, before/after state, or maintenance audit table in the bootstrap path.
+
+[SRC] Rollback:
+- transaction failure rolls back employee, role, and audit together;
+- no partial employee/audit state from a failed transaction;
+- no retry inside the script;
+- recovery is a separately reviewed administrative correction.
+
+[BLOCKER] The existing bootstrap audit cannot truthfully represent an external
+maintenance operator changing the existing administrator’s Clerk identity. The
+existing employee audit table has no external-operator actor model, and the
+bootstrap audit is self-attributed.
+
+8. COMPARISON OF APPROACHES
+----------------------------
+
+### A. Existing administrator identity relink through an approved maintenance
+execution context
+
+[SRC] Preserves the existing employee, role, permissions, and department state.
+[SRC] Updates only the intended mapping and timestamp.
+[BLOCKER] Previous live investigation found the current `postgres` connection
+cannot obtain dhoip_owner without changing the membership grantor.
+[BLOCKER] Requires a separate maintenance audit mechanism for truthful external
+operator attribution.
+[INFERENCE] Technically closest to the desired outcome, but currently blocked
+on execution context and audit.
+
+### B. Adapt or re-authorize the existing bootstrap for the Production transition
+
+[SRC] The current bootstrap is strictly first-administrator creation.
+[SRC] It creates a new employee and role assignment.
+[SRC] It refuses when an administrator already exists.
+[TEST] Replay and concurrency tests enforce one-time creation.
+[SRC] It cannot target the existing employee.
+[SRC] It cannot change only the Clerk mapping.
+[SRC] It cannot produce an external maintenance audit.
+
+Conclusion: not supported by the current implementation. Adapting it would be a
+new mechanism and would risk bypassing the safeguards that make the first-admin
+bootstrap safe.
+
+### C. Separate, narrowly scoped, one-time Production identity-transition
+mechanism
+
+[INFERENCE] Preserves the existing employee record and security assignments.
+[INFERENCE] Can be designed as a one-time maintenance transaction separate from
+the public application and the first-admin bootstrap.
+[SRC] Still requires an owner-capable execution context.
+[BLOCKER] Current grantor-preservation problem prevents safe execution through
+the current `postgres` SQL Editor context.
+[BLOCKER] Requires a separate maintenance audit table and external operator
+provenance.
+[RECOMMENDED] This is the safest architectural choice if the execution and audit
+gates are separately approved.
+
+9. RECOMMENDED APPROACH
+-----------------------
+
+[RECOMMENDED] Do not use the existing bootstrap for this transition.
+
+[RECOMMENDED] Use a separate, narrowly scoped one-time maintenance mechanism
+(approach C) that:
+- targets only DHC-ADMIN-0001;
+- updates only `clerk_user_id` and `updated_at`;
+- locks the employee and relevant assignment tables;
+- verifies the old mapping and zero Production collisions;
+- preserves role, permission, department, status, number, and email;
+- computes before/after canonical hashes;
+- records a separate maintenance audit event with pending or verified external
+  operator provenance;
+- is not exposed through the application runtime or a public route.
+
+[RECOMMENDED] The first-admin bootstrap remains unchanged and closed.
+
+[BLOCKER] Approach C cannot be executed through the current `postgres`
+connection under the exact grantor-preservation requirement.
+
+10. REMAINING BLOCKERS AND REQUIRED APPROVALS
+----------------------------------------------
+
+[BLOCKER] No verified owner-capable maintenance connection that preserves the
+original dhoip_owner grantor.
+[BLOCKER] No approved temporary membership-option method; the current
+`postgres` role would change the grantor.
+[BLOCKER] No maintenance audit table exists.
+[BLOCKER] No approved external operator identity or approval/change reference.
+[BLOCKER] No secure parameterized execution path; SQL Editor cannot safely bind
+the Production Clerk identity.
+[BLOCKER] No owner-approved concurrency/maintenance window.
+[UNVERIFIED] Production Clerk account verification in the Clerk Dashboard.
+[UNVERIFIED] Actual RLS/owner behavior under a grantor-preserving execution
+path.
+[RECOMMENDED] Do not create a second administrator to solve this.
+[RECOMMENDED] Do not enable dhoip_migrator.
+[RECOMMENDED] Do not use service_role or dhoip_app for maintenance.
+[RECOMMENDED] Do not modify the existing bootstrap to become a general relink
+tool.
+
+Required approvals:
+1. Accept a grantor-preserving maintenance mechanism.
+2. Approve the separate maintenance audit design.
+3. Supply a real approval reference and verified operator provenance process.
+4. Approve secure parameterized execution outside SQL Editor.
+5. Approve the maintenance window and locks.
+6. Separately authorize the one-time transition.
+
+11. IS IMPLEMENTATION SAFE TO PREPARE NEXT?
+-------------------------------------------
+
+[INFERENCE] A separate one-time transition design can be prepared, but it is
+not safe to implement or execute yet.
+
+[BLOCKER] Implementation must not start until:
+- a legitimate owner-capable execution path is approved;
+- the maintenance audit mechanism is approved;
+- external operator/approval provenance is defined;
+- a secure parameterized maintenance client is approved;
+- concurrency and rollback behavior are accepted.
+
+[RECOMMENDED] Do not alter the existing bootstrap source or create another
+administrator.
+
+12. FINAL DECISION
+------------------
+
+The existing controlled administrator bootstrap CANNOT safely establish the
+Production Clerk identity for the existing DHC-ADMIN-0001 employee.
+
+It is a one-time new-employee creator that refuses replay once a system_admin
+exists. It does not support targeting an existing employee, does not perform a
+mapping-only update, and cannot truthfully audit an external maintenance
+operator.
+
+A separate one-time maintenance transition remains the recommended direction,
+but it is BLOCKED until the owner-capable execution, audit, and operator
+provenance gates are resolved.
+
+13. CHANGE CONFIRMATION
+------------------------
+
+No application source, migration, database record, role membership, grant,
+Clerk setting, environment file, Git state, or deployment was changed.
+No SQL writes or DDL were executed. Only this investigation report was created.

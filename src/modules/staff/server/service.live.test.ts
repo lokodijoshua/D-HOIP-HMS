@@ -50,6 +50,11 @@ if (live && testDatabaseUrl) {
   process.env.DATABASE_URL = testDatabaseUrl;
 }
 
+const STAFF_WRITE_KEY_ID = "33333333-3333-4333-8333-333333333333";
+const STAFF_WRITE_KEY = "c".repeat(64);
+process.env.STAFF_WRITE_KEY_ID = STAFF_WRITE_KEY_ID;
+process.env.STAFF_WRITE_SIGNING_KEY = STAFF_WRITE_KEY;
+
 const adminClient = live ? postgres(testAdminUrl!, { max: 1, prepare: false }) : undefined;
 const ADMIN = "user_staff_admin";
 const TARGET = "user_staff_target";
@@ -57,63 +62,144 @@ const NEW_USER = "user_staff_new";
 const DEPT_ADMIN = "user_staff_dept_admin";
 let departmentId = "";
 let targetId = "";
+let adminId = "";
+let guardEnabled = false;
+
+async function asOwner<T>(fn: (tx: any) => Promise<T>): Promise<T> {
+  return adminClient!.begin(async (tx) => {
+    await tx.unsafe("set local role dhoip_owner");
+    return fn(tx);
+  });
+}
 
 describe.skipIf(!live)("Live staff administration", () => {
   beforeAll(async () => {
-    await adminClient!`
-      truncate table dhoip.employee_audit_events, dhoip.employee_departments,
-        dhoip.employee_roles, dhoip.role_permissions, dhoip.employees, dhoip.roles,
-        dhoip.permissions, dhoip.departments restart identity cascade
+    const [auditTruncateTrigger] = await adminClient!`
+      select 1 from pg_trigger
+      where tgname = 'provisioning_audit_events_no_truncate'
     `;
-    await adminClient!`
-      insert into dhoip.permissions (key, description) values
-        ('employee.manage','Manage employees'),
-        ('role.manage','Manage roles'),
-        ('system.admin','System administration'),
-        ('department.manage','Manage departments'),
-        ('patient.read','Read patients'),
-        ('department.manage','Manage department')
-      on conflict (key) do nothing
-    `;
-    await adminClient!`
-      insert into dhoip.roles (key,name,description,active) values
-        ('system_admin','System Administrator','Live admin',true),
-        ('registry','Registry Officer','Live registry',true),
-        ('doctor','Doctor','Live doctor',true),
-        ('department_admin','Department Administrator','Live department admin',true)
-      on conflict (key) do update set active=true
-    `;
-    await adminClient!`
-      insert into dhoip.role_permissions (role_id,permission_key)
-      select r.id,p.key from dhoip.roles r cross join dhoip.permissions p
-      where r.key='system_admin'
-      on conflict do nothing
-    `;
-    await adminClient!`
-      insert into dhoip.role_permissions (role_id,permission_key)
-      select r.id,p.key from dhoip.roles r join dhoip.permissions p on p.key in ('patient.read')
-      where r.key='registry'
-      on conflict do nothing
-    `;
-    const [department] = await adminClient!`insert into dhoip.departments (code,name,active) values ('STAFF-A','Staff Department',true) returning id`;
-    departmentId = department!.id;
-    const [admin] = await adminClient!`
-      insert into dhoip.employees (clerk_user_id,employee_number,first_name,last_name,email,status)
-      values (${ADMIN},'ADMIN-1','Staff','Admin','admin@example.test','active') returning id
-    `;
-    await adminClient!`insert into dhoip.employee_roles (employee_id,role_id) select ${admin!.id}, id from dhoip.roles where key='system_admin'`;
-    const [target] = await adminClient!`
-      insert into dhoip.employees (clerk_user_id,employee_number,first_name,last_name,email,status)
-      values (${TARGET},'TARGET-1','Staff','Target','target@example.test','active') returning id
-    `;
-    targetId = target!.id;
-    await adminClient!`insert into dhoip.employee_roles (employee_id,role_id) select ${targetId}, id from dhoip.roles where key='registry'`;
-    const [deptAdmin] = await adminClient!`
-      insert into dhoip.employees (clerk_user_id,employee_number,first_name,last_name,email,status)
-      values (${DEPT_ADMIN},'DEPT-1','Staff','DeptAdmin','deptadmin@example.test','active') returning id
-    `;
-    await adminClient!`insert into dhoip.employee_roles (employee_id,role_id) select ${deptAdmin!.id}, id from dhoip.roles where key='department_admin'`;
-    await adminClient!`insert into dhoip.employee_departments (employee_id,department_id) values (${deptAdmin!.id},${departmentId})`;
+    if (auditTruncateTrigger) {
+      await adminClient!`
+        alter table dhoip.provisioning_audit_events
+        disable trigger provisioning_audit_events_no_truncate
+      `;
+    }
+    try {
+      await asOwner(async (tx) => {
+        await tx`
+          truncate table
+            dhoip.provisioning_audit_events,
+            dhoip.system_admin_provisioning_receipts,
+            dhoip.staff_write_nonces,
+            dhoip.signing_keys,
+            dhoip.protected_employees,
+            dhoip.deployment_identity,
+            dhoip.employee_audit_events,
+            dhoip.employee_departments,
+            dhoip.employee_roles,
+            dhoip.role_permissions,
+            dhoip.employees,
+            dhoip.roles,
+            dhoip.permissions,
+            dhoip.departments
+          restart identity cascade
+        `;
+        await tx`
+          insert into dhoip.signing_keys (key_id, purpose, key_hex, active)
+          values (${STAFF_WRITE_KEY_ID}::uuid, 'staff-write', ${STAFF_WRITE_KEY}, true)
+        `;
+        await tx`
+          insert into dhoip.permissions (key, description) values
+            ('employee.manage','Manage employees'),
+            ('role.manage','Manage roles'),
+            ('system.admin','System administration'),
+            ('department.manage','Manage departments'),
+            ('department.create','Create departments'),
+            ('department.admin.all','Manage all departments')
+          on conflict (key) do nothing
+        `;
+        await tx`
+          insert into dhoip.roles (key,name,description,active) values
+            ('system_admin','System Administrator','Live admin',true),
+            ('registry','Registry Officer','Live registry',true),
+            ('doctor','Doctor','Live doctor',true),
+            ('department_admin','Department Administrator','Live department admin',true)
+          on conflict (key) do update set active=true
+        `;
+        await tx`
+          insert into dhoip.role_permissions (role_id,permission_key)
+          select r.id,p.key from dhoip.roles r cross join dhoip.permissions p
+          where r.key='system_admin'
+          on conflict do nothing
+        `;
+        await tx`
+          insert into dhoip.role_permissions (role_id,permission_key)
+          select r.id,p.key from dhoip.roles r join dhoip.permissions p on p.key in ('patient.read')
+          where r.key='registry'
+          on conflict do nothing
+        `;
+        const [department] = await tx`
+          insert into dhoip.departments (code,name,active)
+          values ('STAFF-A','Staff Department',true)
+          returning id
+        `;
+        departmentId = department.id;
+        const [admin] = await tx`
+          insert into dhoip.employees (clerk_user_id,employee_number,first_name,last_name,email,status)
+          values (${ADMIN},'ADMIN-1','Staff','Admin','admin@example.test','active')
+          returning id
+        `;
+        adminId = admin.id;
+        await tx`
+          insert into dhoip.employee_roles (employee_id,role_id)
+          select ${adminId}, id from dhoip.roles where key='system_admin'
+        `;
+        const [target] = await tx`
+          insert into dhoip.employees (clerk_user_id,employee_number,first_name,last_name,email,status)
+          values (${TARGET},'TARGET-1','Staff','Target','target@example.test','active')
+          returning id
+        `;
+        targetId = target.id;
+        await tx`
+          insert into dhoip.employee_roles (employee_id,role_id)
+          select ${targetId}, id from dhoip.roles where key='registry'
+        `;
+        const [deptAdmin] = await tx`
+          insert into dhoip.employees (clerk_user_id,employee_number,first_name,last_name,email,status)
+          values (${DEPT_ADMIN},'DEPT-1','Staff','DeptAdmin','deptadmin@example.test','active')
+          returning id
+        `;
+        await tx`
+          insert into dhoip.employee_roles (employee_id,role_id)
+          select ${deptAdmin.id}, id from dhoip.roles where key='department_admin'
+        `;
+        await tx`
+          insert into dhoip.employee_departments (employee_id,department_id)
+          values (${deptAdmin.id},${departmentId})
+        `;
+        const [guard] = await tx`
+          select exists (
+            select 1 from pg_trigger
+            where tgname = 'employee_roles_controlled_write_guard'
+          ) as enabled
+        `;
+        guardEnabled = Boolean(guard?.enabled);
+        if (guardEnabled) {
+          await tx`
+            insert into dhoip.protected_employees (employee_id, reason)
+            values (${adminId}, 'Live protected administrator')
+            on conflict (employee_id) do nothing
+          `;
+        }
+      });
+    } finally {
+      if (auditTruncateTrigger) {
+        await adminClient!`
+          alter table dhoip.provisioning_audit_events
+          enable trigger provisioning_audit_events_no_truncate
+        `;
+      }
+    }
   });
 
   afterAll(async () => {
@@ -190,15 +276,36 @@ describe.skipIf(!live)("Live staff administration", () => {
   });
 
   it("prevents self role/deactivation changes and protects the last administrator", async () => {
-    await expect(assignRole(targetId, "system_admin")).resolves.toBeUndefined();
     await assignDepartment(targetId, departmentId);
     await expect(assignRole(targetId, "doctor")).resolves.toBeUndefined();
+    if (guardEnabled) {
+      await expect(assignRole(targetId, "system_admin")).rejects.toThrow(
+        /controlled provisioning path/i,
+      );
+      await asOwner((tx) => tx`
+        insert into dhoip.employee_roles (employee_id, role_id)
+        select ${targetId}, id from dhoip.roles where key = 'system_admin'
+        on conflict do nothing
+      `);
+      await expect(assignDepartment(targetId, departmentId)).rejects.toMatchObject({
+        cause: { message: expect.stringMatching(/active administrators|owner-managed/i) },
+      });
+      await expect(assignRole(targetId, "doctor")).rejects.toMatchObject({
+        cause: { message: expect.stringMatching(/active administrators|owner-managed/i) },
+      });
+    } else {
+      await expect(assignRole(targetId, "system_admin")).resolves.toBeUndefined();
+    }
     const actor = (await getStaffWorkspace()).employees.find((employee) => employee.clerkUserId === ADMIN);
     await expect(assignRole(actor!.id, "doctor")).rejects.toBeInstanceOf(StaffPermissionDeniedError);
     await expect(setEmployeeStatus(actor!.id, "inactive")).rejects.toBeInstanceOf(StaffPermissionDeniedError);
 
     await expect(revokeRole(actor!.id, "system_admin")).rejects.toBeInstanceOf(StaffPermissionDeniedError);
-    await adminClient!`update dhoip.employee_roles set revoked_at = now() where employee_id = ${targetId} and role_id = (select id from dhoip.roles where key='system_admin')`;
+    await asOwner((tx) => tx`
+      update dhoip.employee_roles set revoked_at = now()
+      where employee_id = ${targetId}
+        and role_id = (select id from dhoip.roles where key='system_admin')
+    `);
     await expect(setEmployeeStatus(actor!.id, "inactive")).rejects.toBeInstanceOf(StaffPermissionDeniedError);
   });
 

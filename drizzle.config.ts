@@ -1,5 +1,14 @@
 import { defineConfig } from "drizzle-kit";
 
+const args = process.argv.slice(2);
+const directDatabaseCommand = args.includes("migrate") || args.includes("push");
+
+if (directDatabaseCommand) {
+  throw new Error(
+    "Direct drizzle-kit migrate/push is disabled. Use npm run db:migrate (scripts/db/migrate.mjs) for the approved migration runner.",
+  );
+}
+
 const databaseUrl = process.env.MIGRATION_DATABASE_URL;
 
 if (!databaseUrl) {

@@ -16,13 +16,16 @@
     "db:generate": "drizzle-kit generate",
     "db:migrate": "node scripts/db/migrate.mjs --apply",
     "db:migrate:status": "node scripts/db/migrate.mjs --status",
-    "db:migrate:test": "node --test scripts/db/migration-policy.test.mjs",
+    "db:migrate:test": "node --test --test-concurrency=1 scripts/db/database-connection-policy.test.mjs scripts/db/function-acl-policy.test.mjs scripts/db/drizzle-command-policy.test.mjs scripts/db/migration-policy.test.mjs scripts/db/migration-integrity.test.mjs scripts/db/migration-owner-graph.test.mjs scripts/db/migrate-postcommit.test.mjs scripts/db/migrate-real-catalog.test.mjs scripts/db/migration-owner-graph.live.test.mjs scripts/db/migration-concurrency.test.mjs",
     "maintenance:test": "node --test scripts/maintenance/relink-core.test.mjs",
     "maintenance:preflight": "node scripts/maintenance/production-clerk-relink.mjs --preflight",
     "maintenance:status": "node scripts/maintenance/production-clerk-relink.mjs --status",
     "maintenance:verify": "node scripts/maintenance/production-clerk-relink.mjs --verify",
     "maintenance:reconcile": "node scripts/maintenance/production-clerk-relink.mjs --reconcile",
-    "bootstrap:admin": "node scripts/bootstrap-admin.mjs"
+    "bootstrap:admin": "node scripts/bootstrap-admin.mjs",
+    "provision:issue": "node scripts/provisioning/issue-second-admin-receipt.mjs",
+    "provision:apply": "node scripts/provisioning/provision-second-admin.mjs",
+    "provision:test": "node --test --test-concurrency=1 scripts/db/database-connection-policy.test.mjs scripts/provisioning/issuance-core.test.mjs scripts/provisioning/provisioning-core.test.mjs scripts/provisioning/token-file.test.mjs scripts/provisioning/role-membership-direction.live.test.mjs"
   },
   "engines": {
     "node": ">=20.9.0"

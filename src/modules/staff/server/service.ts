@@ -1,4 +1,4 @@
-import { and, asc, count, eq, inArray, isNull } from "drizzle-orm";
+import { and, asc, eq, isNull } from "drizzle-orm";
 import {
   departments,
   employeeAuditEvents,
@@ -10,6 +10,7 @@ import {
   roles,
 } from "@/server/db/schema/staff";
 import type { DbTransaction } from "@/server/db/transaction";
+import { staffWrite } from "./staff-write";
 import {
   hasPermission,
   requirePermission,
@@ -82,37 +83,6 @@ function requireRoleManager(employee: CurrentEmployee): void {
   if (!hasPermission(employee, PERMISSIONS.roleManage)) {
     requirePermission(employee, PERMISSIONS.roleManage);
   }
-}
-
-async function appendAudit(
-  tx: DbTransaction,
-  actorId: string,
-  employeeId: string,
-  action: string,
-  detail: string,
-): Promise<void> {
-  await tx.insert(employeeAuditEvents).values({
-    employeeId,
-    actorId,
-    action,
-    detail,
-  });
-}
-
-async function countActiveSystemAdmins(tx: DbTransaction): Promise<number> {
-  const rows = await tx
-    .select({ value: count() })
-    .from(employeeRoles)
-    .innerJoin(roles, eq(roles.id, employeeRoles.roleId))
-    .innerJoin(employees, eq(employees.id, employeeRoles.employeeId))
-    .where(
-      and(
-        eq(roles.key, "system_admin"),
-        isNull(employeeRoles.revokedAt),
-        eq(employees.status, "active"),
-      ),
-    );
-  return Number(rows[0]?.value ?? 0);
 }
 
 async function targetEmployee(tx: DbTransaction, employeeId: string) {
@@ -280,13 +250,15 @@ export async function provisionEmployee(input: ProvisionEmployeeInput): Promise<
     if (!role || !role.active) {
       throw new StaffAdminNotFoundError("The selected role is not active.");
     }
-    if (role.key === "system_admin" && !hasPermission(employee, PERMISSIONS.systemAdmin)) {
-      throw new StaffPermissionDeniedError("system.admin");
+    if (role.key === "system_admin") {
+      throw new StaffAdminConflictError(
+        "System administrator provisioning requires the controlled provisioning path.",
+      );
     }
-    if (role.key === "doctor" && !input.departmentId) {
+    if ((role.key === "doctor" || role.key === "registry") && !input.departmentId) {
       throw new StaffAdminValidationError(
         "departmentId",
-        "A doctor must be assigned to an active department. General Outpatient (OPD) is recommended.",
+        "This clinical/registry role must be assigned to an active department.",
       );
     }
 
@@ -318,43 +290,22 @@ export async function provisionEmployee(input: ProvisionEmployeeInput): Promise<
       throw new StaffAdminConflictError("That employee number is already in use.");
     }
 
-    let created;
     try {
-      [created] = await tx
-        .insert(employees)
-        .values({
-          clerkUserId: verified.userId,
-          employeeNumber: input.employeeNumber,
-          firstName: input.firstName || verified.firstName,
-          lastName: input.lastName || verified.lastName,
-          email: verified.email,
-          status: "active",
-        })
-        .returning();
+      await staffWrite(tx, employee, "employee.provision", {
+        clerk_user_id: verified.userId,
+        email: verified.email,
+        first_name: input.firstName || verified.firstName,
+        last_name: input.lastName || verified.lastName,
+        employee_number: input.employeeNumber,
+        role_key: role.key,
+        department_id: input.departmentId || null,
+      });
     } catch (error) {
       if (error !== null && typeof error === "object" && (error as { code?: string }).code === "23505") {
         throw new StaffAdminConflictError("The employee number or Clerk identity is already in use.");
       }
       throw error;
     }
-    if (!created) {
-      throw new Error("Employee creation did not return a row.");
-    }
-
-    await tx.insert(employeeRoles).values({ employeeId: created.id, roleId: role.id });
-    if (input.departmentId) {
-      await tx.insert(employeeDepartments).values({
-        employeeId: created.id,
-        departmentId: input.departmentId,
-      });
-    }
-    await appendAudit(
-      tx,
-      employee.id,
-      created.id,
-      "employee.created",
-      `Employee linked to verified Clerk identity and assigned role ${role.key}.`,
-    );
   });
 }
 
@@ -366,33 +317,32 @@ export async function updateEmployee(
     requireStaffManager(actor);
     await targetEmployee(tx, employeeId);
     try {
-      await tx
-        .update(employees)
-        .set({
-          firstName: input.firstName,
-          lastName: input.lastName,
-          employeeNumber: input.employeeNumber,
-          updatedAt: new Date().toISOString(),
-        })
-        .where(eq(employees.id, employeeId));
+      await staffWrite(tx, actor, "employee.update", {
+        target_employee_id: employeeId,
+        first_name: input.firstName,
+        last_name: input.lastName,
+        employee_number: input.employeeNumber,
+      });
     } catch (error) {
       if (error !== null && typeof error === "object" && (error as { code?: string }).code === "23505") {
         throw new StaffAdminConflictError("That employee number is already in use.");
       }
       throw error;
     }
-    await appendAudit(tx, actor.id, employeeId, "employee.updated", "Employee details updated.");
   });
 }
 
-async function recordSessionRevocationAudit(
+async function recordSessionRevocationFailure(
   employeeId: string,
-  action: string,
   detail: string,
 ): Promise<void> {
   try {
     await withCurrentEmployee(async (tx, current) => {
-      await appendAudit(tx, current.id, employeeId, action, detail);
+      await staffWrite(tx, current, "employee.record_session_revocation", {
+        target_employee_id: employeeId,
+        succeeded: false,
+        detail,
+      });
     });
   } catch {
     return;
@@ -410,66 +360,36 @@ export async function setEmployeeStatus(
     }
     const target = await targetEmployee(tx, employeeId);
     if (target.status === "revoked") {
-      throw new StaffAdminConflictError("A revoked employee cannot be reactivated through this workflow.");
-    }
-
-    if (status === "inactive") {
-      if (target.status === "inactive") {
-        return { kind: "noop" as const };
-      }
-      const [systemRole] = await tx
-        .select({ id: roles.id })
-        .from(roles)
-        .where(eq(roles.key, "system_admin"))
-        .limit(1);
-      if (systemRole) {
-        const [assignment] = await tx
-          .select({ id: employeeRoles.id })
-          .from(employeeRoles)
-          .where(
-            and(
-              eq(employeeRoles.employeeId, employeeId),
-              eq(employeeRoles.roleId, systemRole.id),
-              isNull(employeeRoles.revokedAt),
-            ),
-          )
-          .limit(1);
-        if (assignment && (await countActiveSystemAdmins(tx)) <= 1) {
-          throw new LastAdministratorError();
-        }
-      }
-
-      const now = new Date().toISOString();
-      await tx
-        .update(employees)
-        .set({
-          status: "inactive",
-          sessionInvalidBefore: now,
-          sessionsRevokedAt: null,
-          updatedAt: now,
-        })
-        .where(eq(employees.id, employeeId));
-      await appendAudit(
-        tx,
-        actor.id,
-        employeeId,
-        "employee.deactivated",
-        "Employee deactivated; application access denied and session revocation requested.",
+      throw new StaffAdminConflictError(
+        "A revoked employee cannot be reactivated through this workflow.",
       );
-      return {
-        kind: "deactivated" as const,
-        clerkUserId: target.clerkUserId,
-      };
     }
-
-    if (target.status === "active") {
+    const result = await staffWrite(tx, actor, "employee.set_status", {
+      target_employee_id: employeeId,
+      status,
+    });
+    if (result.action === "noop") {
       return { kind: "noop" as const };
     }
-
-    return {
-      kind: "reactivate" as const,
-      clerkUserId: target.clerkUserId,
-    };
+    if (result.action === "deactivated") {
+      if (!result.clerkUserId) {
+        throw new Error("The controlled status change did not return the target Clerk identity.");
+      }
+      return {
+        kind: "deactivated" as const,
+        clerkUserId: result.clerkUserId,
+      };
+    }
+    if (result.action === "reactivate") {
+      if (!result.clerkUserId) {
+        throw new Error("The controlled status change did not return the target Clerk identity.");
+      }
+      return {
+        kind: "reactivate" as const,
+        clerkUserId: result.clerkUserId,
+      };
+    }
+    throw new Error("The controlled status change returned an unexpected action.");
   });
 
   if (action.kind === "noop") {
@@ -479,9 +399,8 @@ export async function setEmployeeStatus(
   if (action.kind === "deactivated") {
     const revocation = await revokeAllClerkSessions(action.clerkUserId);
     if (!revocation.ok) {
-      await recordSessionRevocationAudit(
+      await recordSessionRevocationFailure(
         employeeId,
-        "employee.session_revocation.failed",
         "Clerk session revocation failed after deactivation; access remains denied and reactivation is blocked.",
       );
       return {
@@ -492,20 +411,11 @@ export async function setEmployeeStatus(
     }
     try {
       await withCurrentEmployee(async (tx, actor) => {
-        await tx
-          .update(employees)
-          .set({
-            sessionsRevokedAt: new Date().toISOString(),
-            updatedAt: new Date().toISOString(),
-          })
-          .where(eq(employees.id, employeeId));
-        await appendAudit(
-          tx,
-          actor.id,
-          employeeId,
-          "employee.session_revocation.succeeded",
-          `${revocation.revokedCount} Clerk session(s) revoked.`,
-        );
+        await staffWrite(tx, actor, "employee.record_session_revocation", {
+          target_employee_id: employeeId,
+          succeeded: true,
+          detail: `${revocation.revokedCount} Clerk session(s) revoked.`,
+        });
       });
     } catch {
       return {
@@ -520,38 +430,21 @@ export async function setEmployeeStatus(
   if (action.kind === "reactivate") {
     const revocation = await revokeAllClerkSessions(action.clerkUserId);
     if (!revocation.ok) {
-      await recordSessionRevocationAudit(
+      await recordSessionRevocationFailure(
         employeeId,
-        "employee.session_revocation.failed",
         "Reactivation blocked because Clerk session revocation failed.",
       );
       throw new SessionRevocationRequiredError();
     }
     await withCurrentEmployee(async (tx, actor) => {
-      const now = new Date().toISOString();
-      await tx
-        .update(employees)
-        .set({
-          status: "active",
-          sessionInvalidBefore: now,
-          sessionsRevokedAt: now,
-          updatedAt: now,
-        })
-        .where(eq(employees.id, employeeId));
-      await appendAudit(
-        tx,
-        actor.id,
-        employeeId,
-        "employee.session_revocation.succeeded",
-        `${revocation.revokedCount} Clerk session(s) revoked before reactivation.`,
-      );
-      await appendAudit(
-        tx,
-        actor.id,
-        employeeId,
-        "employee.reactivated",
-        "Employee reactivated after session revocation confirmation.",
-      );
+      await staffWrite(tx, actor, "employee.record_session_revocation", {
+        target_employee_id: employeeId,
+        succeeded: true,
+        detail: `${revocation.revokedCount} Clerk session(s) revoked before reactivation.`,
+      });
+      await staffWrite(tx, actor, "employee.reactivate", {
+        target_employee_id: employeeId,
+      });
     });
     return { sessionRevoked: true };
   }
@@ -574,9 +467,8 @@ export async function retrySessionRevocation(
 
   const revocation = await revokeAllClerkSessions(target.clerkUserId);
   if (!revocation.ok) {
-    await recordSessionRevocationAudit(
+    await recordSessionRevocationFailure(
       employeeId,
-      "employee.session_revocation.failed",
       "Administrator retry of Clerk session revocation failed.",
     );
     return {
@@ -587,23 +479,11 @@ export async function retrySessionRevocation(
   }
 
   await withCurrentEmployee(async (tx, actor) => {
-    const now = new Date().toISOString();
-    const row = await targetEmployee(tx, employeeId);
-    await tx
-      .update(employees)
-      .set({
-        sessionInvalidBefore: row.sessionInvalidBefore ?? now,
-        sessionsRevokedAt: now,
-        updatedAt: now,
-      })
-      .where(eq(employees.id, employeeId));
-    await appendAudit(
-      tx,
-      actor.id,
-      employeeId,
-      "employee.session_revocation.succeeded",
-      `${revocation.revokedCount} Clerk session(s) revoked on administrator retry.`,
-    );
+    await staffWrite(tx, actor, "employee.record_session_revocation", {
+      target_employee_id: employeeId,
+      succeeded: true,
+      detail: `${revocation.revokedCount} Clerk session(s) revoked on administrator retry.`,
+    });
   });
   return { sessionRevoked: true };
 }
@@ -622,42 +502,35 @@ export async function assignRole(employeeId: string, roleKey: string): Promise<v
     if (!role || !role.active) {
       throw new StaffAdminNotFoundError("The selected role is not active.");
     }
-    if (role.key === "system_admin" && !hasPermission(actor, PERMISSIONS.systemAdmin)) {
-      throw new StaffPermissionDeniedError("system.admin");
+    if (role.key === "system_admin") {
+      throw new StaffAdminConflictError(
+        "System administrator role changes require the controlled provisioning path.",
+      );
     }
-    if (role.key === "doctor") {
+    if (role.key === "doctor" || role.key === "registry") {
       const [department] = await tx
         .select({ id: employeeDepartments.id })
         .from(employeeDepartments)
+        .innerJoin(departments, eq(departments.id, employeeDepartments.departmentId))
         .where(
           and(
             eq(employeeDepartments.employeeId, employeeId),
             isNull(employeeDepartments.revokedAt),
+            eq(departments.active, true),
           ),
         )
         .limit(1);
       if (!department) {
         throw new StaffAdminValidationError(
           "roleKey",
-          "Assign an active department before assigning the Doctor role.",
+          `Assign an active department before assigning the ${role.key} role.`,
         );
       }
     }
-    const [existing] = await tx
-      .select({ id: employeeRoles.id })
-      .from(employeeRoles)
-      .where(
-        and(
-          eq(employeeRoles.employeeId, employeeId),
-          eq(employeeRoles.roleId, role.id),
-          isNull(employeeRoles.revokedAt),
-        ),
-      )
-      .limit(1);
-    if (!existing) {
-      await tx.insert(employeeRoles).values({ employeeId, roleId: role.id });
-    }
-    await appendAudit(tx, actor.id, employeeId, "employee.role.assigned", `Role ${role.key} assigned.`);
+    await staffWrite(tx, actor, "employee.assign_role", {
+      target_employee_id: employeeId,
+      role_key: role.key,
+    });
   });
 }
 
@@ -676,20 +549,15 @@ export async function revokeRole(employeeId: string, roleKey: string): Promise<v
     if (!role) {
       throw new StaffAdminNotFoundError("The selected role was not found.");
     }
-    if (role.key === "system_admin" && (await countActiveSystemAdmins(tx)) <= 1) {
-      throw new LastAdministratorError();
-    }
-    await tx
-      .update(employeeRoles)
-      .set({ revokedAt: new Date().toISOString() })
-      .where(
-        and(
-          eq(employeeRoles.employeeId, employeeId),
-          eq(employeeRoles.roleId, role.id),
-          isNull(employeeRoles.revokedAt),
-        ),
+    if (role.key === "system_admin") {
+      throw new StaffAdminConflictError(
+        "System administrator role changes require the controlled provisioning path.",
       );
-    await appendAudit(tx, actor.id, employeeId, "employee.role.revoked", `Role ${role.key} revoked.`);
+    }
+    await staffWrite(tx, actor, "employee.revoke_role", {
+      target_employee_id: employeeId,
+      role_key: role.key,
+    });
   });
 }
 
@@ -708,21 +576,10 @@ export async function assignDepartment(employeeId: string, departmentId: string)
     if (!department || !department.active) {
       throw new StaffAdminNotFoundError("The selected department is not active.");
     }
-    const [existing] = await tx
-      .select({ id: employeeDepartments.id })
-      .from(employeeDepartments)
-      .where(
-        and(
-          eq(employeeDepartments.employeeId, employeeId),
-          eq(employeeDepartments.departmentId, departmentId),
-          isNull(employeeDepartments.revokedAt),
-        ),
-      )
-      .limit(1);
-    if (!existing) {
-      await tx.insert(employeeDepartments).values({ employeeId, departmentId });
-    }
-    await appendAudit(tx, actor.id, employeeId, "employee.department.assigned", `Department ${departmentId} assigned.`);
+    await staffWrite(tx, actor, "employee.assign_department", {
+      target_employee_id: employeeId,
+      department_id: departmentId,
+    });
   });
 }
 
@@ -733,16 +590,9 @@ export async function revokeDepartment(employeeId: string, departmentId: string)
       throw new StaffPermissionDeniedError("employee.manage");
     }
     await targetEmployee(tx, employeeId);
-    await tx
-      .update(employeeDepartments)
-      .set({ revokedAt: new Date().toISOString() })
-      .where(
-        and(
-          eq(employeeDepartments.employeeId, employeeId),
-          eq(employeeDepartments.departmentId, departmentId),
-          isNull(employeeDepartments.revokedAt),
-        ),
-      );
-    await appendAudit(tx, actor.id, employeeId, "employee.department.revoked", `Department ${departmentId} assignment revoked.`);
+    await staffWrite(tx, actor, "employee.revoke_department", {
+      target_employee_id: employeeId,
+      department_id: departmentId,
+    });
   });
 }

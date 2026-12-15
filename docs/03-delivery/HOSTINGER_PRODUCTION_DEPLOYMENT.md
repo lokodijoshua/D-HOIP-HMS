@@ -76,8 +76,10 @@ following in Hostinger's secure environment-variable configuration.
 | `DATABASE_IDLE_TIMEOUT_SECONDS` | No | No | Yes | No | Pool idle timeout, default 20. |
 | `DATABASE_MAX_LIFETIME_SECONDS` | No | No | Yes | No | Pool max lifetime, default 300. |
 | `DATABASE_CONNECT_TIMEOUT_SECONDS` | No | No | Yes | No | Connect timeout, default 10. |
-| `MIGRATION_DATABASE_URL` | Ops only | No | No | No | Owner-capable migration connection. Never expose to the app runtime. |
-| `BOOTSTRAP_DATABASE_URL` | One-time only | No | No | No | Owner-capable first-admin bootstrap. |
+| `STAFF_WRITE_KEY_ID` | Yes | No | Yes | No | Key identifier for the controlled staff-write assertion. |
+| `STAFF_WRITE_SIGNING_KEY` | Yes | No | Yes | No | 32-byte lowercase-hex HMAC key for controlled staff writes. Never expose to the browser. |
+| `MIGRATION_DATABASE_URL` | Ops only | No | No | No | Direct/session connection authenticated as `dhoip_migrator`; never an `authenticator`/application pooler or the app runtime. |
+| `BOOTSTRAP_DATABASE_URL` | One-time only | No | No | No | Owner-capable first-admin bootstrap. Never expose to the app runtime. |
 | `BOOTSTRAP_CLERK_USER_ID` | One-time only | No | No | No | Verified Clerk identity for first-admin bootstrap. |
 | `BOOTSTRAP_EMPLOYEE_NUMBER` | One-time only | No | No | No | Employee number for first-admin bootstrap. |
 | `TEST_DATABASE_URL` | Local/CI only | No | No | No | Disposable test database as `dhoip_app`. |
@@ -86,7 +88,9 @@ following in Hostinger's secure environment-variable configuration.
 | `STAGE_B_LIVE_TESTS` | Local/CI only | No | No | No | Stage B probe test opt-in; keep 0 in production. |
 | `NEXT_PUBLIC_SUPABASE_URL` | No | No | No | Yes if set | Currently unused by the application; do not add unless a future feature uses it. |
 | `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY` | No | No | No | Yes if set | Currently unused by the application. |
-| `DHOIP_*` maintenance variables | One-time maintenance only | No | No | No | Used only by the approved relink workflow, not by Hostinger runtime. |
+| `DHOIP_RECEIPT_TOKEN_FILE` | No | No | No | No | Issuer/provisioner one-time token path; must be absent from Hostinger runtime. |
+| `DHOIP_PROVISIONING_*` keys and IDs | No | No | No | No | Issuer/PII key material; must be absent from Hostinger runtime. |
+| `DHOIP_*` maintenance variables | One-time maintenance only | No | No | No | Used only by approved issuer, provisioner, or relink workflows; not by Hostinger runtime. |
 
 Rules:
 
@@ -107,8 +111,11 @@ npm run verify:production-env
 ```
 
 It checks presence, `pk_live_`/`sk_live_` shape, matching live/test key pairs,
-the `dhoip_app` database role, TLS, the migration/runtime URL separation, and
-optional timeout ranges.
+the `dhoip_app` database role, TLS, the migration/runtime URL separation, the
+staff-write key, absence of issuer/provisioner/bootstrap/test/token variables,
+and optional timeout ranges. A PASS is a presence/shape check only; it does not
+prove that a secret is absent from the host or that the values belong to the
+intended Clerk/Supabase environment.
 
 ## 6. Clerk Production configuration
 

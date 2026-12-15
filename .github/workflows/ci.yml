@@ -56,7 +56,21 @@ jobs:
   application:
     name: Application verification
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: supabase_admin
+          POSTGRES_PASSWORD: ci-stage15-admin
+          POSTGRES_DB: postgres
+        ports:
+          - 55440:5432
+        options: >-
+          --health-cmd "pg_isready -U supabase_admin -d postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -71,8 +85,59 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
+      - name: Initialize migration test roles
+        shell: bash
+        env:
+          PGPASSWORD: ci-stage15-admin
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y postgresql-client
+          psql -h 127.0.0.1 -p 55440 -U supabase_admin -d postgres -v ON_ERROR_STOP=1 <<'SQL'
+          CREATE ROLE postgres LOGIN INHERIT CREATEROLE CREATEDB REPLICATION BYPASSRLS
+            NOSUPERUSER PASSWORD 'ci-stage15-postgres';
+          CREATE ROLE dhoip_owner NOLOGIN NOINHERIT NOBYPASSRLS
+            NOSUPERUSER NOCREATEDB NOCREATEROLE;
+          CREATE ROLE dhoip_migrator LOGIN NOINHERIT NOBYPASSRLS
+            NOSUPERUSER NOCREATEDB NOCREATEROLE PASSWORD 'ci-stage15-migrator';
+          CREATE ROLE dhoip_app LOGIN NOINHERIT NOBYPASSRLS
+            NOSUPERUSER NOCREATEDB NOCREATEROLE;
+          CREATE ROLE authenticated NOLOGIN NOINHERIT NOBYPASSRLS
+            NOSUPERUSER NOCREATEDB NOCREATEROLE;
+          CREATE ROLE anon NOLOGIN NOINHERIT NOBYPASSRLS
+            NOSUPERUSER NOCREATEDB NOCREATEROLE;
+          CREATE ROLE dhoip_provisioning_issuer LOGIN NOINHERIT NOBYPASSRLS
+            NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION;
+          CREATE ROLE dhoip_provisioner LOGIN NOINHERIT NOBYPASSRLS
+            NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION;
+          GRANT dhoip_owner TO postgres WITH ADMIN TRUE, INHERIT FALSE, SET FALSE;
+          GRANT dhoip_migrator TO postgres WITH ADMIN TRUE, INHERIT FALSE, SET FALSE;
+          SET ROLE postgres;
+          GRANT dhoip_owner TO dhoip_migrator WITH ADMIN FALSE, INHERIT FALSE, SET TRUE;
+          RESET ROLE;
+          GRANT authenticated TO dhoip_app WITH INHERIT FALSE, SET TRUE;
+          SQL
+
       - name: Type check
         run: npm run typecheck
+
+      - name: Migration integrity tests
+        env:
+          TEST_DATABASE_ADMIN_URL: postgresql://supabase_admin:ci-stage15-admin@127.0.0.1:55440/postgres?sslmode=disable
+          TEST_MIGRATION_DATABASE_URL: postgresql://dhoip_migrator:ci-stage15-migrator@127.0.0.1:55440/postgres?sslmode=disable
+          ALLOW_DESTRUCTIVE_DB_TESTS: "1"
+          NODE_ENV: test
+        run: npm run db:migrate:test
+
+      - name: Provisioning core tests
+        env:
+          TEST_DATABASE_ADMIN_URL: postgresql://supabase_admin:ci-stage15-admin@127.0.0.1:55440/postgres?sslmode=disable
+          ALLOW_DESTRUCTIVE_DB_TESTS: "1"
+          NODE_ENV: test
+        run: npm run provision:test
+
+      - name: Production environment verifier tests
+        run: npm run test:production-env
 
       - name: Tests
         run: npm test

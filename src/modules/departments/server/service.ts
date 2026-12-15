@@ -7,6 +7,7 @@ import {
 import { departmentAuditEvents } from "@/server/db/schema/clinical";
 import type { DbTransaction } from "@/server/db/transaction";
 import {
+  canManageDepartment,
   hasPermission,
   requirePermission,
   StaffPermissionDeniedError,
@@ -59,11 +60,7 @@ function canCreate(employee: CurrentEmployee): boolean {
 }
 
 function canManage(employee: CurrentEmployee, departmentId: string): boolean {
-  return (
-    canManageAll(employee) ||
-    (hasPermission(employee, PERMISSIONS.departmentManage) &&
-      employee.departmentIds.includes(departmentId))
-  );
+  return canManageDepartment(employee, departmentId);
 }
 
 function requireWorkspace(employee: CurrentEmployee): void {

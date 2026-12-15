@@ -1,0 +1,283 @@
+DHOIP-PRODUCTION-ADMIN-IDENTITY-CUTOVER-FINAL-PREPARATION
+==========================================================
+
+PREPARATION: BLOCKED
+Execution: NOT AUTHORIZED
+Database writes: NONE
+Identity change: NOT EXECUTED
+Deployment: NONE
+
+1. CURRENT SOURCE AND GIT STATUS
+---------------------------------
+
+[VERIFIED] Branch: feature/v1.0-patient-registry-encounter
+[VERIFIED] HEAD: ce791700be4e96193a59dc6490e10fd77aa8eedb
+[VERIFIED] Worktree entries after preparation: 48; all existing work preserved
+[VERIFIED] No reset, clean, stash, discard, checkout, commit, or push was performed
+[VERIFIED] No application runtime source or environment file was modified
+
+New preparation artifacts:
+- scripts/maintenance/production-clerk-relink.mjs
+- docs/03-delivery/DHOIP-PRODUCTION-ADMIN-IDENTITY-CUTOVER-FINAL-PREPARATION.txt
+
+2. PREPARED IMPLEMENTATION FILE
+--------------------------------
+
+[VERIFIED] File: scripts/maintenance/production-clerk-relink.mjs
+[VERIFIED] SHA-256:
+B96E43BB1918EC8F941E6BA13CE46518FAD29C5260746A3E01B6026E4B9FC573
+
+[VERIFIED] The file:
+- uses the installed postgres client;
+- uses bound parameters;
+- contains no Clerk identity value, password, token, or connection string;
+- includes the corrected permission query with the permissions join;
+- includes exact target uniqueness assertion;
+- reports committed only after sql.begin() returns;
+- does not insert employee audit events;
+- does not create database objects;
+- does not change roles, grants, memberships, RLS, or ownership.
+
+3. VERIFIED TARGET AND AUTHORIZATION STATE
+-------------------------------------------
+
+[VERIFIED] Exactly one active employee row exists for DHC-ADMIN-0001.
+[VERIFIED] The employee is active.
+[VERIFIED] Active system_admin assignment: 1.
+[VERIFIED] Active role assignments: 1.
+[VERIFIED] Effective active permissions: exactly 17, including the full corrected
+permission query with JOIN dhoip.permissions.
+[VERIFIED] Active department assignments: 0.
+[VERIFIED] Current Development Clerk mapping is present.
+[VERIFIED] Production mapping rows: 0.
+[VERIFIED] Production collision rows: 0.
+[VERIFIED] Current mapping differs from Production.
+[VERIFIED] Approved before-state hash remains:
+9c7c06ef3c03f1306b54e71d4a45fc3a2fa395a55781547162064128c0f40a27
+[VERIFIED] Recomputing the hash with the permissions join did not change it.
+
+4. PRODUCTION IDENTITY VERIFICATION
+------------------------------------
+
+[VERIFIED] The prepared code checks only that
+DHOIP_PRODUCTION_CLERK_USER_ID is present and has a Clerk-like format.
+[BLOCKER] Independent Production-instance verification has not been completed.
+No authorized Production Clerk Dashboard/MCP access was available to this
+preparation.
+[RECOMMENDED] Before execution, the owner must independently confirm in the
+Clerk Production instance that the supplied identity:
+- belongs to the intended Production application/instance;
+- is the intended administrator account;
+- has a verified primary email;
+- is not a Development identity;
+- is not mapped to another employee.
+Email equality alone is not acceptable. The identity value must not be printed.
+
+5. RECOVERY-POINT PRECONDITION
+-------------------------------
+
+[BLOCKER] No current recoverable Supabase backup/recovery-point reference was
+established in this preparation.
+[VERIFIED] A prior pre-initialization backup exists from earlier work, but it is
+not sufficient evidence of current recoverability for this cutover.
+[RECOMMENDED] Before execution, confirm the existing Supabase project’s current
+backup/PITR recovery point and record its reference in the external audit record.
+If current recoverability cannot be established, do not execute.
+
+6. DATABASE CONNECTION AND SECURITY LIMITATIONS
+-----------------------------------------------
+
+[VERIFIED] The prepared code uses the existing authorized local PostgreSQL
+maintenance connection through the postgres account.
+[VERIFIED] postgres has BYPASSRLS.
+[VERIFIED] The script does not disable or alter RLS/FORCE RLS.
+[VERIFIED] The script does not change roles, memberships, grants, or ownership.
+[VERIFIED] The script does not enable dhoip_migrator.
+[VERIFIED] The script does not use dhoip_app or service_role as runtime.
+[VERIFIED] The application runtime remains on dhoip_app.
+[INFERENCE] The operation bypasses application RLS enforcement by using the
+privileged postgres account. This is an explicit, one-off maintenance
+characteristic, not a change to the application access model.
+
+7. EXACT PERMITTED UPDATE SCOPE
+--------------------------------
+
+Only:
+- dhoip.employees.clerk_user_id
+- dhoip.employees.updated_at
+
+Target:
+- exactly one active employee with employee number DHC-ADMIN-0001
+
+No other application data may be changed.
+
+Preserved:
+- employee ID
+- employee number
+- email
+- status
+- active role assignments
+- system_admin role
+- effective permission set
+- department assignments
+- session invalidation fields
+- all unrelated employee attributes
+
+No second employee or administrator is created.
+No employee audit event is inserted.
+No fabricated maintenance actor is used.
+
+8. PRE-TRANSACTION AND POST-TRANSACTION ASSERTIONS
+---------------------------------------------------
+
+Pre-transaction:
+- exactly one active target employee;
+- target is DHC-ADMIN-0001 and active;
+- existing mapping is not Production;
+- Production identity is not mapped to another employee;
+- active system_admin exists;
+- effective permissions equal the approved 17;
+- active department assignments are empty;
+- before-state hash matches the approved value;
+- target row is locked with SELECT ... FOR UPDATE;
+- assignment tables are locked where existing privileges permit.
+
+Post-update and pre-commit:
+- exactly one affected employee;
+- after-state contains the Production mapping;
+- after hash differs from before hash;
+- protected state deep-equals before state;
+- employee number, email, status, roles, permissions, departments, and session
+  invalidation fields remain unchanged;
+- old Development mapping no longer resolves to the target;
+- no Production collision exists;
+- no employee audit event was inserted.
+
+Post-commit:
+- privileged transaction committed successfully;
+- fresh read-only verification confirms mapping and preserved state;
+- external audit record finalized separately.
+
+9. FAILURE AND INTERRUPTION HANDLING
+-------------------------------------
+
+[RECOMMENDED] Any assertion failure, mismatch, collision, or update-count error
+rolls back the transaction.
+[RECOMMENDED] No automatic retry on serialization or other transaction failure.
+[RECOMMENDED] If the client crashes before commit, PostgreSQL rolls back.
+[RECOMMENDED] If commit succeeds but external audit finalization fails:
+- do not print committed success as a completed audit;
+- keep the external record visibly PENDING;
+- reconcile with read-only checks;
+- require separate approval for any corrective write;
+- never automatically reverse a committed identity change.
+
+External audit atomicity:
+[VERIFIED] The external record is not atomic with the database transaction.
+A crash between commit and audit finalization can leave the record PENDING.
+It must remain PENDING until reconciled.
+
+10. EXTERNAL AUDIT RECORD
+--------------------------
+
+[BLOCKER] A complete external audit record cannot be finalized yet because a
+genuine approval reference, independently traceable operator reference, and
+current recovery-point reference are not available.
+
+Proposed storage location:
+C:\Users\USER\Documents\DHOIP-Operations\audit\DHOIP-CLERK-PROD-RELINK-2026-12-05-001.json
+
+Required initial status: PENDING
+
+Template fields:
+- change_reference: DHOIP-CLERK-PROD-RELINK-2026-12-05-001
+- target_employee_number: DHC-ADMIN-0001
+- operation: CLERK_PRODUCTION_IDENTITY_RELINK
+- operator_type: <REQUIRED>
+- operator_reference: <REQUIRED — independently traceable>
+- approval_reference: <REQUIRED — genuine>
+- reason: <REQUIRED>
+- execution_source: parameterized-local-maintenance-client
+- environment: production
+- prepared_at: <actual timestamp>
+- approved_before_state_hash:
+  9c7c06ef3c03f1306b54e71d4a45fc3a2fa395a55781547162064128c0f40a27
+- expected_invariants: target active, one system_admin, 17 permissions, zero
+  departments, protected state unchanged
+- status: PENDING
+- transaction_result: <pending>
+- after_state_hash: <pending>
+- post_commit_verification: <pending>
+- atomicity: NON-ATOMIC EXTERNAL RECORD
+
+Allowed final statuses:
+- COMPLETED
+- FAILED
+- COMMITTED_VERIFICATION_FAILED
+
+11. POST-COMMIT VERIFICATION CHECKLIST
+---------------------------------------
+
+- exactly one employee for DHC-ADMIN-0001;
+- active;
+- Production identity maps to exactly one employee;
+- that employee is DHC-ADMIN-0001;
+- old Development identity no longer maps to the target;
+- no other employee has the Production identity;
+- active system_admin remains;
+- effective permissions remain exactly the approved 17;
+- department assignments remain empty;
+- employee number, email, status unchanged;
+- session invalidation state unchanged;
+- no second administrator;
+- no fabricated employee audit event;
+- before/after hashes recorded externally;
+- role membership/grantor unchanged;
+- RLS/FORCE RLS unchanged;
+- dhoip_app unchanged;
+- dhoip_migrator remains disabled.
+
+12. OPERATIONS NOT PERFORMED
+------------------------------
+
+- No database identity update.
+- No database transaction was started or committed.
+- No database writes or DDL.
+- No employee or maintenance audit insertion.
+- No role, grant, membership, RLS, or schema changes.
+- No Clerk configuration or account changes.
+- No migration, bootstrap, or destructive test.
+- No Vercel or Hostinger deployment/config change.
+- No Git commit, push, reset, clean, stash, or discard.
+- No secrets or Clerk identities printed.
+
+13. UNRESOLVED PREREQUISITES
+-----------------------------
+
+1. [BLOCKER] Genuine approval reference.
+2. [BLOCKER] Independently traceable operator reference.
+3. [BLOCKER] Independent Production Clerk identity verification.
+4. [BLOCKER] Current Supabase recovery-point evidence.
+5. [BLOCKER] Complete PENDING external audit record with the above values.
+6. [CONDITIONAL] Concurrency of role/permission definitions cannot be fully
+   blocked with current privileges; use a maintenance window.
+7. [CONDITIONAL] External audit is not atomic with the database transaction.
+
+14. REQUIRED APPROVAL STATEMENT
+--------------------------------
+
+Execution may begin only after the operator provides a separate statement in this
+agent session equivalent to:
+
+"I authorize execution of change reference
+DHOIP-CLERK-PROD-RELINK-2026-12-05-001 using the prepared maintenance client,
+with approval reference <genuine approval reference>, operator reference
+<independently traceable operator>, and recovery reference <verified recovery
+point>."
+
+Preparation approval is not database execution approval.
+
+FINAL STATUS:
+
+PREPARATION: BLOCKED
+PREPARED — NOT EXECUTED — AWAITING SEPARATE AUTHORIZATION.

@@ -1,0 +1,583 @@
+DHOIP PR #6 MERGE CONFLICT INVESTIGATION
+========================================
+
+Date: 2026-12-05
+Repository: https://github.com/lokodijoshua/D-HOIP-HMS
+PR: #6
+Target: main
+Source: feature/hostinger-production-readiness
+
+Investigation mode: READ-ONLY
+Source/config files modified: NONE
+Conflicts resolved: NONE
+Commits/pushes/rebase/merge/reset: NONE
+Production configuration/database changed: NONE
+Secrets printed: NONE
+
+1. EXECUTIVE SUMMARY
+--------------------
+
+ECC was verified active before this investigation:
+- .opencode/opencode.json
+- .opencode/dist/index.js
+- .opencode/node_modules/@opencode-ai/plugin
+- 19 agents, 105 commands, 327 skills
+- .opencode/ecc-install-state.json
+
+[VERIFIED] PR #6 head is the Hostinger branch at
+b1274b25cbe01820c54c747e116f13955c321e8e.
+[VERIFIED] Target main is dc2ef38e46b15c9f03cec41295ea17214ef9a69c.
+[VERIFIED] Merge base is 42f4c7e11d5d9fa372956e159788bbd408a4f1cb.
+[VERIFIED] A read-only `git merge-tree --write-tree` reproduced exactly the six
+reported conflicts:
+.env.example
+drizzle.config.ts
+package-lock.json
+package.json
+src/proxy.ts
+src/server/db/client.ts
+
+[CONCLUSION] All six conflicts are safely resolvable by retaining the
+feature/hostinger-production-readiness version of each file. Main's versions of
+the four add/add files are an older Stage B snapshot; the PR versions are the
+newer v1.0/Hostinger implementation. The PR package-lock.json is a strict
+superset of main's lockfile: 0 package entries exist only in main and 0 shared
+package versions differ. No main-only dependency, script, proxy protection, or
+database behavior is lost by the recommended resolution.
+
+No resolution was performed. This report is the only file created.
+
+2. REPOSITORY AND PR STATE
+--------------------------
+
+[VERIFIED] Local branch: feature/hostinger-production-readiness
+[VERIFIED] Local HEAD: b1274b25cbe01820c54c747e116f13955c321e8e
+[VERIFIED] `git fetch origin` completed without modifying local branches.
+[VERIFIED] Remote refs:
+- refs/heads/main = dc2ef38e46b15c9f03cec41295ea17214ef9a69c
+- refs/heads/feature/hostinger-production-readiness =
+  b1274b25cbe01820c54c747e116f13955c321e8e
+- refs/pull/6/head = b1274b25cbe01820c54c747e116f13955c321e8e
+- refs/pull/6/merge was not advertised by `git ls-remote`.
+
+[VERIFIED] Working tree was preserved:
+- Pre-existing modified files remain unstaged:
+  README.md, docs/00-governance/CONFLICT_REGISTER.md,
+  docs/00-governance/STATUS_AND_APPROVAL.md,
+  docs/00-governance/V1_0_DECISION_AND_APPROVAL_REGISTER.md, docs/README.md,
+  next-env.d.ts.
+- Pre-existing untracked reports, database SQL, and documentation remain
+  untouched.
+
+Topology finding:
+- main's dc2ef38 is a single-parent squash merge of the v1.0 work
+  (parent 42f4c7e).
+- The PR branch contains the original v1.0 commits
+  (6a7defb, 8fb8598, 0a01240, ce79170) plus the Hostinger commits
+  (ed6a9f9, 8a9fcb3, e605033, 71b1b4c, b1274b2).
+- Therefore both main and the PR independently added several v1.0 files after
+  the common ancestor. That is why four conflicts are add/add, not ordinary
+  line edits.
+
+Read-only merge result:
+- `git merge-tree --write-tree` produced tree
+  3f633f71d255d3bf8e39751b7f6ac1112e94ec9b.
+- The tree contains next.config.mjs and .nvmrc, and does not contain
+  next.config.ts.
+- The tree contains the support files the PR's package.json expects:
+  scripts/db/migrate.mjs, scripts/db/migration-policy.test.mjs,
+  scripts/db/approved-migrations.json, scripts/bootstrap-admin.mjs,
+  scripts/bootstrap-admin-core.mjs, scripts/stage-wasm-swc.mjs,
+  scripts/stage-wasm-swc-core.mjs, scripts/production-env.mjs,
+  scripts/maintenance/*, src/server/auth/clerk-config.ts,
+  src/server/db/connection-options.ts, src/server/db/schema/index.ts,
+  src/server/db/schema/staff.ts, src/server/db/schema/clinical.ts,
+  src/server/db/schema/patient-registry.ts, src/server/db/stage-b-schema.ts,
+  src/proxy.ts, src/app/layout.tsx, src/app/(workspace)/layout.tsx,
+  playwright.config.ts, and tests/e2e/public-auth.spec.ts.
+
+3. CONFLICT TAXONOMY
+--------------------
+
+Add/add (file absent at merge base, added differently on both sides):
+- .env.example
+- drizzle.config.ts
+- src/proxy.ts
+- src/server/db/client.ts
+
+Content conflict (file existed at merge base, modified differently on both
+sides):
+- package.json
+- package-lock.json
+
+Base behavior:
+- 42f4c7e (pre-v1.0 foundation) has package.json and package-lock.json.
+- 42f4c7e does not have .env.example, drizzle.config.ts, src/proxy.ts, or
+  src/server/db/client.ts.
+- Base package.json contained only next, react, react-dom, TypeScript/Vitest and
+  the scripts dev/build/start/test/typecheck. It had no Clerk, Drizzle,
+  postgres, Playwright, maintenance, or database scripts.
+
+4. FILE-BY-FILE ANALYSIS
+------------------------
+
+4.1 .env.example
+----------------
+
+Common ancestor:
+- Absent at 42f4c7e.
+
+Main version:
+- 11 lines.
+- Clerk publishable/secret placeholders.
+- DATABASE_URL as the dhoip_app runtime role with TLS.
+- STAGE_B_LIVE_TESTS=0.
+
+PR version:
+- 38 lines.
+- Contains all main lines.
+- Adds explicit Clerk build/runtime and server-only notes.
+- Adds DATABASE_IDLE_TIMEOUT_SECONDS, DATABASE_MAX_LIFETIME_SECONDS,
+  DATABASE_CONNECT_TIMEOUT_SECONDS.
+- Adds MIGRATION_DATABASE_URL with the migration-only warning.
+- Adds TEST_DATABASE_URL, TEST_DATABASE_ADMIN_URL, ALLOW_DESTRUCTIVE_DB_TESTS.
+- Adds BOOTSTRAP_DATABASE_URL, BOOTSTRAP_CLERK_USER_ID,
+  BOOTSTRAP_EMPLOYEE_NUMBER.
+- Main's variables are a strict textual subset of the PR version.
+
+Conflict:
+- add/add because both sides added the file after the base.
+
+Recommended resolution:
+- Retain the PR version.
+
+Functionality that must be retained:
+- All variable names used by the app and scripts, especially
+  MIGRATION_DATABASE_URL separate from DATABASE_URL, the dhoip_app runtime role,
+  TLS, and the test/bootstrap one-time variables.
+- Placeholder-only values; no real secrets.
+
+Validation after resolution:
+- Confirm every process.env name used under src/ and scripts/ is documented.
+- Confirm no real credentials are present.
+- Run `npm run verify:production-env` with a fixture or Hostinger environment.
+
+4.2 drizzle.config.ts
+--------------------
+
+Common ancestor:
+- Absent at 42f4c7e.
+
+Main version:
+- Uses DATABASE_URL.
+- schema: "./src/server/db/stage-b-schema.ts".
+- No migration/runtime separation check.
+
+PR version:
+- Uses MIGRATION_DATABASE_URL.
+- Throws if MIGRATION_DATABASE_URL is missing.
+- Throws if MIGRATION_DATABASE_URL equals DATABASE_URL.
+- schema: "./src/server/db/schema/index.ts".
+- schemaFilter: ["dhoip"], strict, verbose.
+
+Conflict:
+- add/add.
+
+Recommended resolution:
+- Retain the PR version.
+
+Functionality that must be retained:
+- Migration-only connection, separated from the runtime DATABASE_URL.
+- Full v1.0 schema (staff, clinical, patient registry), not only Stage B.
+- The equality guard.
+
+Validation after resolution:
+- Type check.
+- Run database migration tests.
+- With an approved non-production MIGRATION_DATABASE_URL, run migration status;
+  do not print the URL.
+- Confirm the schema path exists in the resolved tree.
+
+4.3 package.json
+----------------
+
+Common ancestor:
+- Exists at 42f4c7e.
+- Scripts: dev, build (next build), start, test, typecheck.
+- Dependencies: next, react, react-dom.
+- DevDependencies: @types/node, @types/react, @types/react-dom, typescript, vitest.
+
+Main version:
+- Adds @clerk/nextjs, drizzle-orm, postgres, drizzle-kit.
+- Keeps the five base scripts, including `build: next build`.
+- No Playwright, no Hostinger WASM dependency, no database/maintenance/bootstrap
+  scripts.
+
+PR version:
+- Contains all main dependencies and versions.
+- Changes build to `next build --webpack`.
+- Adds prebuild `node scripts/stage-wasm-swc.mjs`.
+- Adds @next/swc-wasm-nodejs 16.4.6.
+- Adds @playwright/test ^1.65.1.
+- Adds test:e2e, verify:production-env, test:production-env, test:wasm-stage,
+  db:generate, db:migrate, db:migrate:status, db:migrate:test, maintenance:test,
+  maintenance:preflight, maintenance:status, maintenance:verify,
+  maintenance:reconcile, and bootstrap:admin.
+- Main's scripts and dependencies are a subset of the PR version, except the
+  deliberate build-script change.
+
+Conflict:
+- Content conflict.
+
+Recommended resolution:
+- Retain the PR version wholesale.
+
+Functionality that must be retained:
+- `build: next build --webpack` and the prebuild WASM staging (Hostinger
+  GLIBC/SWC fix).
+- @next/swc-wasm-nodejs and @playwright/test entries.
+- All database, maintenance, and bootstrap scripts, because the scripts and
+  tests exist in the resolved tree.
+- Main's @clerk/nextjs, drizzle-orm, postgres, and drizzle-kit entries.
+- engines.node >=20.9.0.
+
+Validation after resolution:
+- `npm ci`.
+- `npm ls @next/swc-wasm-nodejs @playwright/test next @clerk/nextjs drizzle-orm postgres`
+  must show no invalid/extraneous packages.
+- `npm run build` must execute prebuild and next build --webpack.
+- Run the test scripts listed above.
+
+4.4 package-lock.json
+--------------------
+
+Common ancestor:
+- Exists at 42f4c7e as the pre-v1.0 foundation lockfile. It is not a usable
+  resolution base because both sides added the v1.0 dependencies.
+
+Main version:
+- lockfileVersion 3.
+- 233 package keys.
+- Root dependencies: @clerk/nextjs 7.10.6, drizzle-orm 0.45.4, next 16.4.6,
+  postgres 4.1.1, react 19.3.1, react-dom 19.3.1.
+- Root devDependencies: @types/node 24.19.2, @types/react 19.3.0,
+  @types/react-dom 19.3.0, drizzle-kit 0.31.11, typescript 5.9.3, vitest 4.1.12.
+
+PR version:
+- lockfileVersion 3.
+- 237 package keys.
+- Root dependencies: main plus @next/swc-wasm-nodejs 16.4.6.
+- Root devDependencies: main plus @playwright/test ^1.65.1.
+- Package entries only in PR: @next/swc-wasm-nodejs, @playwright/test,
+  playwright, playwright-core.
+- Package entries only in main: 0.
+- Shared package versions that differ: 0.
+
+Conflict:
+- Content conflict.
+
+Recommended resolution:
+- Retain the PR package-lock.json wholesale.
+- Do NOT hand-merge package-lock.json.
+- Do NOT use main's lockfile with the PR package.json; npm ci would fail because
+  @next/swc-wasm-nodejs and @playwright/test would be missing from the lock.
+
+Functionality that must be retained:
+- All main package versions exactly as-is.
+- The four PR-only packages.
+- Root dependency/devDependency entries matching the PR package.json.
+
+Validation after resolution:
+- `npm ci` must exit 0 from the committed lockfile.
+- `npm ls` must show no invalid/extraneous packages.
+- Optionally compare the resolved lockfile's root deps to package.json.
+
+4.5 src/proxy.ts
+----------------
+
+Common ancestor:
+- Absent at 42f4c7e.
+
+Main version:
+- `clerkConfigured` is a boolean derived from the two Clerk env vars.
+- Exports `clerkMiddleware()` when configured, otherwise NextResponse.next().
+- No explicit path protection and no auth.protect() call.
+- The matcher is the same as the PR matcher.
+
+PR version:
+- Uses isClerkConfigured() from src/server/auth/clerk-config.ts.
+- Adds isProtectedPath() for /, /patients*, /doctor*, /departments*, /staff*.
+- Calls `await auth.protect()` for protected paths.
+- Falls back to NextResponse.next() when Clerk is not configured.
+- Same matcher.
+
+Conflict:
+- add/add.
+
+Recommended resolution:
+- Retain the PR version.
+
+Functionality that must be retained:
+- Explicit auth.protect() protection for the protected application paths.
+- isClerkConfigured() import (the helper exists in the resolved tree).
+- The fallback and matcher.
+- No client-supplied role or identity trust.
+
+Validation after resolution:
+- Type check.
+- Build.
+- Unauthenticated request to a protected path redirects/denies.
+- Authenticated non-employee is redirected to /access-denied.
+- Authenticated administrator reaches the workspace.
+- Do not use production data; use the existing auth tests or a safe staging
+  account.
+
+4.6 src/server/db/client.ts
+---------------------------
+
+Common ancestor:
+- Absent at 42f4c7e.
+
+Main version:
+- Imports `* as schema from "./stage-b-schema"`.
+- Creates postgres(connectionString, { max: 1, prepare: false }).
+- No shared connection-options helper.
+
+PR version:
+- Imports `* as schema from "./schema"` (the full v1.0 schema).
+- Imports buildPostgresConnectionOptions from "./connection-options".
+- Creates postgres(connectionString, buildPostgresConnectionOptions()).
+- The helper sets max 1, prepare false, and bounded idle/lifetime/connect
+  timeouts.
+- Keeps the DATABASE_URL requirement and closeDb().
+
+Conflict:
+- add/add.
+
+Recommended resolution:
+- Retain the PR version.
+
+Functionality that must be retained:
+- The full v1.0 schema (staff, clinical, patient registry), not only the Stage B
+  schema.
+- The shared, bounded connection options.
+- DATABASE_URL as the runtime connection string and closeDb().
+
+Validation after resolution:
+- Type check.
+- Build.
+- Unit/integration tests that exercise getDb/transaction paths.
+- Confirm the resolved tree contains src/server/db/schema/index.ts and
+  connection-options.ts.
+- Do not run a production database test without approval.
+
+5. CROSS-FILE CONSISTENCY
+-------------------------
+
+package.json and package-lock.json:
+- PR package.json and PR lockfile agree on @next/swc-wasm-nodejs 16.4.6 and
+  @playwright/test 1.65.1 (lock) / ^1.65.1 (manifest).
+- The PR lockfile is a strict superset of main's at identical shared versions.
+- Keeping main's package.json or lockfile would break the Hostinger build and
+  the PR's test/tooling scripts.
+
+Next.js configuration and build:
+- The resolved tree contains next.config.mjs and does not contain
+  next.config.ts.
+- `build` is `next build --webpack`; `prebuild` stages the WASM SWC package; the
+  dependency is pinned. These three must be kept together.
+- Removing any of them reintroduces the Hostinger GLIBC/Turbopack failure.
+
+Drizzle:
+- drizzle.config.ts uses MIGRATION_DATABASE_URL and schema/index.ts.
+- The resolved tree contains schema/index.ts, scripts/db/migrate.mjs,
+  migration-policy.mjs/test, and approved-migrations.json.
+- .env.example documents MIGRATION_DATABASE_URL separately from DATABASE_URL.
+- Keeping main's drizzle.config.ts would point migrations at stage-b-schema.ts
+  and use the runtime URL, which is the wrong schema and breaks privilege
+  separation.
+
+Clerk authentication and proxy:
+- PR proxy.ts imports clerk-config.ts, which is present in the resolved tree.
+- The root layout and workspace layout already use the same Clerk configuration
+  helper.
+- The PR proxy adds explicit auth.protect() for protected paths; main's proxy
+  does not. Keeping main's proxy is a defense-in-depth regression.
+
+Supabase/database connection, TLS, and role:
+- client.ts uses DATABASE_URL and buildPostgresConnectionOptions; the helper is
+  present in the resolved tree.
+- .env.example documents dhoip_app, TLS, and timeout bounds.
+- MIGRATION_DATABASE_URL is intentionally separate; no service-role key is
+  introduced in the six-file resolution.
+- No RLS, role, grant, or database-policy change is part of these conflicts.
+
+Environment variables:
+- The PR .env.example is a superset of main's.
+- The PR documents the runtime, build-time, test, migration, and one-time
+  bootstrap variables. Main's version omits the latter and would leave
+  MIGRATION_DATABASE_URL undocumented while drizzle.config.ts requires it.
+
+6. SECURITY AND PRODUCTION-READINESS REGRESSIONS FROM A CARELESS RESOLUTION
+---------------------------------------------------------------------------
+
+Taking main's src/proxy.ts:
+- Removes explicit auth.protect() for protected paths. UI layout redirects still
+  exist, but proxy-level enforcement is lost. This is a security regression.
+
+Taking main's src/server/db/client.ts:
+- Switches the application client to the Stage B schema and removes the bounded
+  connection options. The v1.0 staff/patient/clinical modules would query the
+  wrong schema or fail.
+
+Taking main's drizzle.config.ts:
+- Points migrations at stage-b-schema.ts and uses DATABASE_URL. This can generate
+  or apply the wrong schema and collapses the migration/runtime privilege
+  separation.
+
+Taking main's package.json or package-lock.json:
+- Drops @next/swc-wasm-nodejs and the webpack/prebuild path, reintroducing the
+  Hostinger build failure.
+- Drops @playwright/test while the resolved tree contains playwright.config.ts
+  and tests/e2e.
+- Drops maintenance/db/bootstrap scripts that the resolved tree and operational
+  runbooks expect.
+- A mismatched manifest/lockfile makes npm ci fail.
+
+Taking main's .env.example:
+- Omits MIGRATION_DATABASE_URL (required by the PR drizzle config), test
+  database variables, and bootstrap variables.
+
+Hand-merging package-lock.json:
+- Risk of integrity/resolved drift, missing transitive entries, or a lockfile
+  that does not match the manifest. The PR lockfile is already a verified strict
+  superset; use it wholesale and validate with npm ci.
+
+Resurrecting next.config.ts:
+- The resolved tree already has next.config.mjs and no next.config.ts. Do not
+  reintroduce the TypeScript config; it was the direct trigger of the Hostinger
+  config transpile failure.
+
+7. VALIDATION REQUIRED AFTER RESOLUTION
+---------------------------------------
+
+Run in an isolated merge-resolution branch, not on production:
+
+1. `git diff --check` (CI whitespace gate).
+2. `npm ci` from the resolved package.json and package-lock.json.
+3. `npm ls @next/swc-wasm-nodejs @playwright/test next @clerk/nextjs drizzle-orm postgres`.
+4. `npm run typecheck`.
+5. `npm test` (on the PR branch this was 90 passed, 39 live tests skipped).
+6. `npm run test:wasm-stage` (3 passed on the PR branch).
+7. `npm run test:production-env` (7 passed on the PR branch).
+8. `npm run maintenance:test` (17 passed on the PR branch).
+9. `npm run db:migrate:test` (4 passed on the PR branch).
+10. `npm run build` (prebuild stages WASM; next build --webpack).
+11. Optional Hostinger simulation:
+    NEXT_TEST_WASM=1 npx node@22.14.0 node_modules/next/dist/bin/next build --webpack
+    (this passed on the PR branch).
+12. `npm run verify:production-env` with a fixture or Hostinger env; no secrets
+    printed.
+13. Confirm `next.config.mjs` exists and `next.config.ts` does not.
+14. Confirm the resolved tree contains all script/schema/config support files
+    listed in section 2.
+15. Do not run production migrations, DDL, relink, or Hostinger smoke tests
+    without separate approval.
+
+8. CAN THE CONFLICTS BE RESOLVED SAFELY?
+----------------------------------------
+
+[YES] With the PR-side resolution for all six files, the conflicts can be
+resolved safely and deterministically. Evidence:
+- The four add/add files: main's content is an older Stage B subset; the PR
+  content is the newer v1.0/Hostinger implementation.
+- package.json: main is a strict subset except the intentional build-script
+  change in PR.
+- package-lock.json: zero main-only package entries and zero shared version
+  differences; PR adds exactly four packages.
+- The read-only merged tree already contains all support files required by the
+  PR-side resolution, including next.config.mjs, full schema, Clerk config,
+  connection options, migration scripts, maintenance scripts, and Playwright.
+
+Conditions:
+- Do not use main's proxy/client/drizzle config.
+- Do not use main's lockfile or hand-merge it.
+- Do not reintroduce next.config.ts.
+- Re-run the full validation suite and CI after the merge resolution.
+
+Unresolved architectural/security decisions:
+1. Release strategy: PR #6 is based on the v1.0 feature branch, while main is a
+   squash of that work. Merging PR #6 will bring the full v1.0/Hostinger tree,
+   not just the Hostinger commits. Confirm this is the intended release.
+2. Migration workflow: drizzle.config.ts now requires MIGRATION_DATABASE_URL.
+   Confirm developers/CI set it for migration commands and that it remains
+   distinct from DATABASE_URL.
+3. Playwright: @playwright/test and tests/e2e are added, but the current CI
+   workflow runs npm test, not npm run test:e2e. Decide whether to add an e2e CI
+   job and browser installation separately.
+4. Hostinger fallback: @next/swc-wasm-nodejs is a large pinned fallback. Accept
+   the size/behavior tradeoff or provide an owner-capable Node/GLIBC environment
+   as an alternative.
+5. The maintenance audit DDL and the production administrator relink remain
+   separate approvals; merging PR #6 does not apply DDL or execute the relink.
+6. Production Clerk/Supabase/Hostinger smoke tests remain external and must not
+   use real patient data.
+
+9. RECOMMENDED RESOLUTION SEQUENCE
+----------------------------------
+
+1. Create a dedicated merge-resolution branch from
+   feature/hostinger-production-readiness. Do not resolve conflicts directly on
+   main.
+2. Merge `origin/main` into that branch.
+3. Resolve the six conflicts by taking the
+   feature/hostinger-production-readiness version:
+   - .env.example
+   - drizzle.config.ts
+   - package.json
+   - package-lock.json
+   - src/proxy.ts
+   - src/server/db/client.ts
+4. Confirm the resulting tree has next.config.mjs and no next.config.ts.
+5. Confirm all support files listed in section 2 are present.
+6. Run the validation suite in section 7.
+7. Review `git diff` against both parents to confirm no main-only dependency,
+   script, proxy protection, or database behavior was lost.
+8. Commit the merge resolution with a clear message and push the branch.
+9. Let the existing CI pass; do not bypass branch protection.
+10. Merge through the normal PR process, then perform Hostinger deployment and
+    the separate audit-DDL/relink approvals.
+
+10. INVESTIGATION EVIDENCE
+--------------------------
+
+Commands used (read-only):
+- git branch --show-current
+- git rev-parse HEAD
+- git status --porcelain
+- git fetch origin
+- git ls-remote origin 'refs/pull/6/*' refs/heads/main refs/heads/feature/...
+- git merge-base origin/main origin/feature/hostinger-production-readiness
+- git merge-tree --write-tree --name-only origin/main origin/feature/...
+- git show origin/main:<file>; git show origin/feature/...:<file>
+- git diff --stat/--name-status/--unified origin/main origin/feature/... -- <files>
+- git ls-tree -r --name-only <merge-tree>
+- git cat-file -e <ref>:<path>
+- Node JSON comparison of package-lock package keys, versions, and root deps
+
+No source/configuration file was modified. No conflict was resolved. No commit,
+push, rebase, merge, reset, or checkout was performed. No production
+configuration, database, Clerk, Supabase, Hostinger, or Vercel state was changed.
+No credentials, secrets, database URLs, Clerk keys, or personal data are
+included in this report.
+
+FINAL STATUS
+------------
+
+Conflicts investigated: 6/6
+Conflicts resolved: 0/6
+Safe resolution identified: YES, PR-side for all six
+Unresolved decisions: merge/release strategy, migration env workflow, optional
+e2e CI, Hostinger fallback acceptance, separate production DDL/relink approvals
+Recommended action: WAIT FOR APPROVAL, then resolve in a dedicated branch and
+re-run the validation suite.

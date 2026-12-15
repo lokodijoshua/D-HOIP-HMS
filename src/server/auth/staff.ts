@@ -16,6 +16,7 @@ import {
   getVerifiedClerkSubject,
   type VerifiedClerkSubject,
 } from "./clerk";
+import { PERMISSIONS } from "./permissions";
 
 export type CurrentEmployee = {
   id: string;
@@ -157,6 +158,34 @@ export function hasPermission(
   return employee.permissionKeys.includes(permission);
 }
 
+export function hasActiveDepartment(employee: CurrentEmployee): boolean {
+  return employee.activeDepartmentIds.length > 0;
+}
+
+/**
+ * Department writes are enforced by RLS against the active-department scope
+ * (`request.dhoip.department_ids`). Keep the application check identical so a
+ * manager of a deactivated department is denied explicitly instead of issuing
+ * an UPDATE that RLS silently filters to zero rows.
+ */
+export function canManageDepartment(
+  employee: CurrentEmployee,
+  departmentId: string,
+): boolean {
+  return (
+    hasPermission(employee, PERMISSIONS.departmentAdminAll) ||
+    hasPermission(employee, PERMISSIONS.systemAdmin) ||
+    (hasPermission(employee, PERMISSIONS.departmentManage) &&
+      employee.activeDepartmentIds.includes(departmentId))
+  );
+}
+
+export function requireActiveDepartment(employee: CurrentEmployee): void {
+  if (!hasActiveDepartment(employee)) {
+    throw new StaffPermissionDeniedError("department.scope");
+  }
+}
+
 export function requirePermission(
   employee: CurrentEmployee,
   permission: string,
@@ -189,7 +218,7 @@ export async function setEmployeeScope(
     sql`select set_config('request.dhoip.employee_id', ${employee.id}, true)`,
   );
   await tx.execute(
-    sql`select set_config('request.dhoip.department_ids', ${employee.departmentIds.join(",")}, true)`,
+    sql`select set_config('request.dhoip.department_ids', ${employee.activeDepartmentIds.join(",")}, true)`,
   );
   await tx.execute(
     sql`select set_config('request.dhoip.manage_all_departments', ${manageAll ? "true" : "false"}, true)`,

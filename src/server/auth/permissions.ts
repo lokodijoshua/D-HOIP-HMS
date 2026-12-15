@@ -1,3 +1,28 @@
+export const ADMINISTRATIVE_PERMISSIONS = [
+  "employee.manage",
+  "department.manage",
+  "department.create",
+  "department.admin.all",
+  "role.manage",
+  "system.admin",
+] as const;
+
+export const CLINICAL_PERMISSIONS = [
+  "patient.search",
+  "patient.read",
+  "patient.register",
+  "patient.update",
+  "patient.duplicate.review",
+  "patient.duplicate.override",
+  "encounter.read",
+  "encounter.create",
+  "encounter.read.all",
+  "encounter.finalize",
+  "consultation.amend",
+] as const;
+
+export const FINANCIAL_PERMISSIONS = [] as const;
+
 export const PERMISSIONS = {
   patientSearch: "patient.search",
   patientRead: "patient.read",

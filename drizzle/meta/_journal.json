@@ -36,6 +36,27 @@
       "when": 1795874346649,
       "tag": "0004_unknown_shotgun",
       "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "7",
+      "when": 1796614980676,
+      "tag": "0005_second_admin_provisioning",
+      "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "7",
+      "when": 1796615100000,
+      "tag": "0006_system_admin_permission_separation",
+      "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "7",
+      "when": 1796615160000,
+      "tag": "0007_function_acl_and_default_hardening",
+      "breakpoints": true
     }
   ]
 }

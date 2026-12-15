@@ -1,0 +1,356 @@
+DHOIP-SUPABASE-PRODUCTION-ADMIN-ACCESS-ASSESSMENT
+=================================================
+
+Authorization: READ-ONLY
+Database changes: NONE
+DDL/migrations/grants/role changes: NONE
+Clerk identity changes: NONE
+Application/Git/deployment changes: NONE
+
+1. AVAILABLE ACCESS MECHANISMS
+-------------------------------
+
+[VERIFIED] Supabase CLI is installed:
+- executable: supabase
+- version: 2.119.0
+- newer version available: 3.5.0 (not installed)
+- Docker is NOT installed.
+- psql is NOT installed.
+
+[VERIFIED] The CLI is authenticated, but the target project is not linked:
+- `supabase projects list` returned an unrelated project visible to the
+  authenticated account.
+- The existing D-HOIP project `hdxjlkhhvjdyrhmquvho` was not listed.
+- No local Supabase project link exists.
+- CLI commands against the target project are therefore not usable without
+  separate project authorization/linking.
+
+[VERIFIED] OpenCode active configuration:
+- `.opencode/opencode.json` has no active `mcp` section.
+- No Supabase MCP tools are available in the current OpenCode session.
+
+[VERIFIED] Supabase MCP catalog entry:
+- `.opencode/mcp-configs/mcp-servers.json` contains a `supabase` server entry.
+- The catalog entry references the target project and is a Node package
+  command.
+- The entry is a catalog definition only; it is not active in the current
+  OpenCode configuration.
+- No `SUPABASE_ACCESS_TOKEN` environment mapping is present in that entry.
+- No read-only flag was found in the entry.
+
+[VERIFIED] Environment variable names present in local files:
+- DATABASE_URL
+- DATABASE_IDLE_TIMEOUT_SECONDS
+- DATABASE_MAX_LIFETIME_SECONDS
+- DATABASE_CONNECT_TIMEOUT_SECONDS
+- BOOTSTRAP_DATABASE_URL
+- MIGRATION_DATABASE_URL
+- TEST_DATABASE_URL
+- TEST_DATABASE_ADMIN_URL
+- ALLOW_DESTRUCTIVE_DB_TESTS
+- STAGE_B_LIVE_TESTS
+- NEXT_PUBLIC_SUPABASE_URL
+- NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY
+- NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY
+- CLERK_SECRET_KEY
+No values were displayed.
+
+[VERIFIED] Application source does not use the Supabase SDK or Supabase URL
+variables. The application uses direct PostgreSQL via DATABASE_URL.
+
+[UNVERIFIED] No authenticated Supabase Dashboard session was available to this
+investigation. The SQL Editor execution context could not be observed.
+
+2. VERIFIED AUTHENTICATION AND CONNECTION CONTEXT
+--------------------------------------------------
+
+[VERIFIED] The available direct database inspection connection authenticates as
+the `postgres` role:
+- current_user: postgres
+- session_user: postgres
+- is_superuser: off
+- postgres has BYPASSRLS
+- postgres has CREATEROLE and CREATEDB
+- postgres does NOT have CREATE privilege on schema dhoip
+- postgres has USAGE on schema dhoip
+- postgres has SELECT/INSERT on dhoip.employee_audit_events through inherited
+  `authenticated` privileges
+- postgres has SELECT/UPDATE on dhoip.employees through inherited
+  `authenticated` privileges
+
+[VERIFIED] `postgres` membership in `dhoip_owner`:
+- MEMBER: true
+- USAGE: false
+- admin_option: true
+- inherit_option: false
+- set_option: false
+Therefore `SET LOCAL ROLE dhoip_owner` is NOT established as permitted from the
+current connection.
+
+[VERIFIED] Roles that can bypass RLS:
+- postgres: BYPASSRLS
+- service_role: BYPASSRLS
+- supabase_admin: SUPERUSER and BYPASSRLS
+- supabase_etl_admin: BYPASSRLS
+- supabase_read_only_user: BYPASSRLS
+
+[VERIFIED] dhoip_owner and dhoip_migrator are NOLOGIN.
+[VERIFIED] dhoip_migrator must remain disabled.
+[VERIFIED] Schema dhoip is owned by dhoip_owner; dhoip_owner has CREATE and USAGE.
+[VERIFIED] Existing audit tables are owned by dhoip_owner, have RLS and FORCE RLS,
+and grant authenticated SELECT/INSERT only.
+
+[UNVERIFIED] The exact Supabase Dashboard SQL Editor role and transaction
+context. Dashboard access must not be assumed to mean superuser access.
+
+[UNVERIFIED] Whether the Dashboard SQL Editor can `SET LOCAL ROLE dhoip_owner`.
+The local `postgres` catalog evidence suggests it cannot, but the Dashboard may
+use a different execution role.
+
+3. SQL EDITOR READ-ONLY PRIVILEGE PREFLIGHT
+--------------------------------------------
+
+[RECOMMENDED] Run this preflight in the Supabase Dashboard SQL Editor before any
+DDL or maintenance. It is read-only and must be rolled back.
+
+  begin transaction read only;
+
+  select
+    current_user,
+    session_user,
+    current_setting('is_superuser') as is_superuser;
+
+  select
+    rolname,
+    rolsuper,
+    rolbypassrls,
+    rolcanlogin,
+    rolinherit,
+    rolcreaterole,
+    rolcreatedb
+  from pg_roles
+  where rolname = current_user;
+
+  select
+    r.rolname as owner_role,
+    m.rolname as member_role,
+    am.admin_option,
+    am.inherit_option,
+    am.set_option
+  from pg_auth_members am
+  join pg_roles r on r.oid = am.roleid
+  join pg_roles m on m.oid = am.member
+  where m.rolname = current_user
+    and r.rolname = 'dhoip_owner';
+
+  select
+    pg_has_role(current_user, 'dhoip_owner', 'MEMBER') as member_owner,
+    pg_has_role(current_user, 'dhoip_owner', 'USAGE') as usage_owner,
+    has_schema_privilege(current_user, 'dhoip', 'USAGE') as schema_usage,
+    has_schema_privilege(current_user, 'dhoip', 'CREATE') as schema_create;
+
+  select
+    c.relname as table_name,
+    pg_get_userbyid(c.relowner) as table_owner,
+    c.relrowsecurity,
+    c.relforcerowsecurity,
+    has_table_privilege(current_user, c.oid, 'SELECT') as can_select,
+    has_table_privilege(current_user, c.oid, 'INSERT') as can_insert,
+    has_table_privilege(current_user, c.oid, 'UPDATE') as can_update,
+    has_table_privilege(current_user, c.oid, 'DELETE') as can_delete
+  from pg_class c
+  join pg_namespace n on n.oid = c.relnamespace
+  where n.nspname = 'dhoip'
+    and c.relkind = 'r'
+    and c.relname in ('employees', 'employee_audit_events')
+  order by c.relname;
+
+  select to_regclass('dhoip.maintenance_audit_events') as maintenance_table;
+
+  rollback;
+
+[RECOMMENDED] Interpretation:
+- `current_user` must be the exact role intended for maintenance.
+- `schema_create = true` is required to create the proposed table.
+- Owner role membership must show a usable SET capability (`set_option = true`)
+  or the connection must be an approved superuser/owner-capable path.
+- `BYPASSRLS` or superuser must be explicitly recognized as a broader trust
+  boundary, not treated as owner authorization.
+- If `to_regclass` is non-null, the table already exists; stop and inspect it
+  before any DDL.
+- If `SET ROLE` is not actually tested in a separate approved transaction,
+  mark the capability UNVERIFIED.
+
+4. CAN THE SQL EDITOR LEGITIMATELY PERFORM EACH TASK?
+------------------------------------------------------
+
+[UNVERIFIED] Create the proposed maintenance audit table:
+- Requires CREATE on schema dhoip.
+- The local `postgres` role has no schema CREATE.
+- Dashboard execution role is unknown; if it is `postgres`, creation fails.
+- If it is `supabase_admin`, creation is technically possible but uses a
+  superuser trust boundary and is not the recommended least-privilege path.
+
+[UNVERIFIED] Establish intended ownership:
+- Creating as `dhoip_owner` requires an owner-capable session.
+- Creating as another role and transferring ownership requires ownership or
+  superuser privileges and a deliberate `ALTER TABLE ... OWNER TO dhoip_owner`.
+- Current connection cannot establish this path.
+
+[UNVERIFIED] Configure RLS and owner policy:
+- Requires table ownership or elevated administrative authority.
+- The intended owner policy is valid only if the executing role can act as
+  `dhoip_owner` or is otherwise authorized.
+- Current connection cannot establish this path.
+
+[UNVERIFIED] Perform the approved maintenance transaction:
+- Requires UPDATE on the target employee, INSERT on the maintenance audit table,
+  and ability to verify RLS/ownership.
+- Current `postgres` can update employees and insert the existing employee
+  audit through inherited app privileges, but it has no grant on the proposed
+  new table and cannot establish owner ownership.
+- Not verified for the Dashboard SQL Editor.
+
+[BLOCKER] A dashboard session is not automatically a PostgreSQL superuser.
+No assumption of superuser access is permitted.
+
+5. COMPARISON OF THE FOUR APPROACHES
+-------------------------------------
+
+A. Supabase Dashboard SQL Editor
+[VERIFIED] Available interface in the Supabase platform; no local password or
+connection string needs to be copied into the repository.
+[UNVERIFIED] Execution role, transaction context, SET ROLE capability, and
+audit-log behavior.
+[UNVERIFIED] Whether it can create in schema dhoip or act as dhoip_owner.
+[RECOMMENDED] Use only after the preflight confirms the required privileges.
+Not recommended for execution while the context is unverified.
+
+B. Supabase CLI authenticated through the existing project account
+[VERIFIED] CLI 2.119.0 is installed.
+[VERIFIED] The authenticated CLI account does not list the target project and
+no local link exists.
+[VERIFIED] Docker and psql are unavailable locally.
+[BLOCKER] The target project is not accessible through the current CLI account
+as evidenced by `supabase projects list`.
+[RECOMMENDED] Do not use until project access and a link are separately
+authorized and verified; do not install or change dependencies.
+
+C. Separately controlled, temporary administrative connection
+[RECOMMENDED] Best fit for least privilege if provisioned for this one operation.
+A temporary login role or owner-capable credential could be approved, used for
+one transaction, and revoked.
+[BLOCKER] Creating or changing such a role/credential is outside this task and
+requires separate approval.
+[RECOMMENDED] The connection must be owner-capable, not dhoip_app, with a
+defined operator identity, approval reference, expiration, and revocation.
+[RECOMMENDED] This is the recommended maintenance path only after approval and
+after the preflight proves the exact role path.
+
+D. OpenCode connecting directly through an approved production maintenance
+connection
+[VERIFIED] A local direct connection exists and can run read-only queries.
+[VERIFIED] It authenticates as `postgres`, which has BYPASSRLS and inherited
+application privileges but no CREATE on dhoip and no usable SET ROLE to
+dhoip_owner.
+[BLOCKER] It is not sufficient to create/own the proposed table or establish the
+owner context.
+[RECOMMENDED] Restrict OpenCode to read-only preflight and verification. Do not
+use this connection for DDL or the relinking transaction.
+
+6. RECOMMENDED PRODUCTION ADMINISTRATION WORKFLOW
+--------------------------------------------------
+
+[RECOMMENDED] 1. Use the Supabase Dashboard SQL Editor to run the read-only
+preflight in Section 3.
+[RECOMMENDED] 2. If, and only if, preflight confirms a least-privilege
+owner-capable context, run the approved migration and maintenance transaction
+through that context.
+[RECOMMENDED] 3. If preflight shows only `postgres` without CREATE/SET owner
+capability, do not weaken the model and do not use BYPASSRLS as a substitute.
+[RECOMMENDED] 4. Instead, obtain separate approval for a temporary
+least-privilege maintenance connection/role (Option C), with a defined operator,
+approval/change reference, maintenance window, and immediate revocation.
+[RECOMMENDED] 5. Keep `dhoip_app` as the runtime role only. Do not use it for
+maintenance.
+[RECOMMENDED] 6. Do not enable dhoip_migrator, alter role memberships, or grant
+broad privileges as part of this investigation.
+[RECOMMENDED] 7. After the operation, verify mapping, role, attributes, audit
+record, and hashes; then revoke/remove the temporary maintenance access.
+
+[RECOMMENDED] Safest overall choice: Option C after separate approval, using
+the Dashboard preflight or an approved owner-capable interface. Option A is
+acceptable only if its actual execution context is proven owner-capable.
+Options B and D are not currently usable or not least-privilege.
+
+7. REMAINING BLOCKERS
+----------------------
+
+[BLOCKER] No verified owner-capable production maintenance connection.
+[BLOCKER] Current `postgres` cannot CREATE in dhoip and cannot SET ROLE to
+dhoip_owner per catalog evidence.
+[BLOCKER] The target project is not accessible through the current Supabase CLI
+account; no project link exists.
+[BLOCKER] Supabase MCP is catalogued but not active in OpenCode; no management
+tools are available.
+[UNVERIFIED] Dashboard SQL Editor execution role and SET ROLE capability.
+[UNVERIFIED] Whether an approved least-privilege temporary role can be
+provisioned without weakening runtime security.
+[BLOCKER] Platform roles with BYPASSRLS/superuser can bypass RLS.
+[RECOMMENDED] Operator identity and owner approval remain external provenance
+requirements; a database string is not proof of authorization.
+[RECOMMENDED] A maintenance audit table and transaction are still designs, not
+existing functionality.
+[RECOMMENDED] Do not perform DDL, grants, migrations, or relinking until the
+above gates are cleared.
+
+8. FILES AND COMMANDS INSPECTED
+--------------------------------
+
+Repository:
+- .env.example (variable names only)
+- .env.local (variable names only; values not displayed)
+- .opencode/opencode.json
+- .opencode/mcp-configs/mcp-servers.json
+- package.json
+- src/server/db/schema/staff.ts
+- src/server/db/schema/clinical.ts
+- src/server/db/schema/patient-registry.ts
+- drizzle/0000_foundation.sql
+- drizzle/0001_foundation_security.sql
+- drizzle/0002_optimal_human_robot.sql
+- drizzle/0003_faulty_scorpion.sql
+
+Local tooling:
+- Get-Command supabase / npx / docker / psql
+- supabase --version
+- supabase projects list
+
+Production database, read-only:
+- pg_roles
+- pg_auth_members
+- pg_namespace
+- pg_class
+- pg_policies
+- information_schema.role_table_grants
+- pg_default_acl
+- pg_extension
+- pg_proc
+- pg_has_role
+- has_schema_privilege
+- has_table_privilege
+
+No environment variable values, passwords, tokens, connection strings, Clerk
+identifiers, or other secrets were printed.
+
+9. CONFIRMATION OF NO CHANGES
+------------------------------
+
+No database writes were executed.
+No DDL or migrations were executed.
+No grants, revocations, role changes, or role enablement were performed.
+No employee, Clerk mapping, or administrator record was changed.
+No application source, `.env.local`, Git state, or deployment was changed.
+The only file created is this assessment report.
+
+STOP.

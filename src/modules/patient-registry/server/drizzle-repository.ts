@@ -127,6 +127,8 @@ function mapAuditEvent(row: AuditRow): PatientAuditEvent {
 export type PatientRegistryActor = {
   subject: string;
   label: string;
+  employeeId?: string;
+  departmentIds?: string[];
 };
 
 export class DrizzlePatientRepository implements PatientRepository {
@@ -157,6 +159,16 @@ export class DrizzlePatientRepository implements PatientRepository {
     await tx.execute(
       sql`select set_config('request.jwt.claim.sub', ${this.actor.subject}, true)`,
     );
+    if (this.actor.employeeId) {
+      await tx.execute(
+        sql`select set_config('request.dhoip.employee_id', ${this.actor.employeeId}, true)`,
+      );
+    }
+    if (this.actor.departmentIds) {
+      await tx.execute(
+        sql`select set_config('request.dhoip.department_ids', ${this.actor.departmentIds.join(",")}, true)`,
+      );
+    }
     await tx.execute(sql.raw("SET LOCAL ROLE authenticated"));
   }
 

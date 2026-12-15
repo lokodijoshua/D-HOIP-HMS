@@ -1,0 +1,328 @@
+DHOIP PR #6 CONFLICT RESOLUTION REPORT
+======================================
+
+Date: 2026-12-05
+Repository: https://github.com/lokodijoshua/D-HOIP-HMS
+PR: #6
+Target: main
+Source: feature/hostinger-production-readiness
+
+Resolution performed: YES (local, no commit)
+PR merged: NO
+Pushed: NO
+Rebased/reset: NO
+Merge commit created: NO
+Production database/DDL/relink: NO
+Vercel changed: NO
+Secrets committed: NO
+
+1. ECC ACTIVATION EVIDENCE
+--------------------------
+
+[VERIFIED] ECC is installed and active:
+- .opencode/opencode.json
+- .opencode/dist/index.js
+- .opencode/node_modules/@opencode-ai/plugin
+- 19 agent files
+- 105 command files
+- 327 skill directories
+- .opencode/ecc-install-state.json
+
+[VERIFIED] The ECC instructions and skills were loaded into the working
+session, including security-review, tdd-workflow, coding-standards,
+backend-patterns, api-design, e2e-testing, verification-loop, and
+strategic-compact.
+
+[USED] The investigation report was read in full:
+docs/03-delivery/PR-6-MERGE-CONFLICT-INVESTIGATION.txt
+
+2. STARTING BRANCH AND VERIFIED COMMITS
+---------------------------------------
+
+[VERIFIED] Starting branch: feature/hostinger-production-readiness
+[VERIFIED] Local/PR head: b1274b25cbe01820c54c747e116f13955c321e8e
+[VERIFIED] Target main / MERGE_HEAD: dc2ef38e46b15c9f03cec41295ea17214ef9a69c
+[VERIFIED] Merge base: 42f4c7e11d5d9fa372956e159788bbd408a4f1cb
+[VERIFIED] refs/pull/6/head = b1274b25cbe01820c54c747e116f13955c321e8e
+[VERIFIED] The investigation hashes were unchanged. No stale evidence was used.
+
+Working tree before resolution:
+- The known pre-existing modified files were present:
+  README.md, docs/00-governance/CONFLICT_REGISTER.md,
+  docs/00-governance/STATUS_AND_APPROVAL.md,
+  docs/00-governance/V1_0_DECISION_AND_APPROVAL_REGISTER.md, docs/README.md,
+  next-env.d.ts.
+- The known pre-existing untracked reports, database SQL, and documentation
+  were present.
+- No unexpected working-tree changes were found.
+
+3. CONFLICT RESOLUTION
+----------------------
+
+A local no-commit merge was used solely to create the conflict state:
+
+  git merge --no-commit --no-ff origin/main
+
+It produced exactly the six expected conflicts:
+- .env.example (add/add)
+- drizzle.config.ts (add/add)
+- package.json (content)
+- package-lock.json (content)
+- src/proxy.ts (add/add)
+- src/server/db/client.ts (add/add)
+
+Each file was resolved by taking the complete PR-side version:
+
+  git checkout --ours -- <six files>
+  git add <six files>
+
+Because the merge is into the PR branch, "ours" is
+feature/hostinger-production-readiness. No file was manually reconstructed or
+partially merged. package-lock.json was taken wholesale from the PR side and
+was not hand-edited.
+
+4. PR-SIDE CONFIRMATION
+-----------------------
+
+Blob hashes after resolution, compared with
+origin/feature/hostinger-production-readiness:
+
+.env.example
+3943105b05dec252ce2158f9a8a319a0f1699725 MATCH
+
+drizzle.config.ts
+2e5bfe85d47dd858ba135b82997d793124cd5955 MATCH
+
+package.json
+edef52bee83e66773389a4e0015bca41eedec5ff MATCH
+
+package-lock.json
+5548230307fcef33519ca1a25611cd67df7fb698 MATCH
+
+src/proxy.ts
+48c018c5f195c6f132d928943006e0d6ec090442 MATCH
+
+src/server/db/client.ts
+c79a05fffd502178afe199a078e4e1364440158a MATCH
+
+[VERIFIED] `git ls-files -u` returned no unmerged entries.
+[VERIFIED] `git diff --cached --name-only HEAD` returned no files: the resolved
+merge tree is identical to the PR head for all content. The six resolutions are
+staged at the PR-side content and introduce no content changes relative to HEAD.
+
+5. PRESERVED FUNCTIONALITY
+--------------------------
+
+[VERIFIED] Proxy-level Clerk protection:
+- src/proxy.ts imports isClerkConfigured()
+- isProtectedPath covers /, /patients*, /doctor*, /departments*, /staff*
+- await auth.protect() is present
+- the NextResponse.next() fallback and matcher are retained
+
+[VERIFIED] Complete v1.0 database schema and bounded connection options:
+- src/server/db/client.ts imports "* as schema from ./schema"
+- imports buildPostgresConnectionOptions from ./connection-options
+- uses DATABASE_URL and closeDb()
+- schema/index.ts, schema/staff.ts, schema/clinical.ts, and
+  schema/patient-registry.ts are present in the tree
+
+[VERIFIED] Runtime/migration privilege separation:
+- drizzle.config.ts uses MIGRATION_DATABASE_URL
+- throws when MIGRATION_DATABASE_URL is missing
+- throws when MIGRATION_DATABASE_URL equals DATABASE_URL
+- schema points to ./src/server/db/schema/index.ts
+
+[VERIFIED] Hostinger webpack/WASM SWC fallback:
+- package.json build: next build --webpack
+- prebuild: node scripts/stage-wasm-swc.mjs
+- dependency @next/swc-wasm-nodejs 16.4.6
+- next.config.mjs exists; next.config.ts does not exist
+- .nvmrc pins Node 22
+
+[VERIFIED] Intended package scripts and dependencies:
+- test:e2e, verify:production-env, test:production-env, test:wasm-stage,
+  db:generate, db:migrate, db:migrate:status, db:migrate:test,
+  maintenance:test, maintenance:preflight, maintenance:status,
+  maintenance:verify, maintenance:reconcile, bootstrap:admin
+- @next/swc-wasm-nodejs and @playwright/test
+- @clerk/nextjs, drizzle-orm, postgres, drizzle-kit, next, react, react-dom
+
+[VERIFIED] package.json / package-lock.json consistency:
+- npm ci exited 0 from the resolved lockfile
+- npm ls reported the expected versions with no invalid/extraneous packages
+- PR lockfile is the strict superset of main (0 main-only packages, 0 shared
+  version differences, 4 PR-only packages)
+
+[VERIFIED] No RLS, FORCE RLS, grant, database ownership, authentication, or TLS
+requirement was changed by this resolution.
+
+6. COMMANDS EXECUTED AND ACTUAL RESULTS
+---------------------------------------
+
+[PASS] git merge --no-commit --no-ff origin/main
+- Exactly the six expected conflicts; no merge commit created.
+
+[PASS] Resolution and blob comparison
+- All six files MATCH the PR-side blob hashes.
+- git ls-files -u: empty.
+- git diff --cached --name-only HEAD: empty.
+
+[PASS] npm ci
+- Reproducible install from the resolved package-lock.json.
+- 101 packages added, 102 audited.
+- 4 moderate dev-only audit advisories; 0 production vulnerabilities.
+- npm 11 "install-scripts" warning for esbuild postinstall scripts; the test and
+  build results confirm the toolchain works.
+
+[PASS] npm ls @next/swc-wasm-nodejs @playwright/test next @clerk/nextjs
+             drizzle-orm postgres --depth=0
+- @clerk/nextjs@7.10.6
+- @next/swc-wasm-nodejs@16.4.6
+- @playwright/test@1.65.1
+- drizzle-orm@0.45.4
+- next@16.4.6
+- postgres@4.1.1
+- Exit 0; no invalid/extraneous packages.
+
+[PASS] npm run typecheck
+- tsc --noEmit completed with no errors.
+
+[PASS] npm test
+- 15 test files passed, 7 skipped.
+- 90 tests passed, 39 skipped, 0 failed.
+- The 39 skipped tests are the live database tests gated by
+  TEST_DATABASE_URL / ALLOW_DESTRUCTIVE_DB_TESTS / STAGE_B_LIVE_TESTS. No live
+  database test was run.
+
+[PASS] npm run test:wasm-stage
+- 3/3 passed.
+
+[PASS] npm run test:production-env
+- 7/7 passed.
+
+[PASS] npm run maintenance:test
+- 17/17 passed.
+
+[PASS] npm run db:migrate:test
+- 4/4 passed.
+
+[PASS] npm run test:e2e
+- 3/3 passed using the configured system Chrome project.
+- The local dev server used the local development Clerk configuration and
+  warned that development keys are in use. No production Clerk keys were used.
+- No secret values were printed by the test runner.
+
+[PASS] npm run verify:production-env (fixture environment)
+- PASS with all presence/shape/role/TLS checks true.
+- No secret values printed.
+
+[PASS] npm run build
+- prebuild staged the WASM SWC package.
+- next.config.mjs loaded.
+- next build --webpack compiled successfully.
+- All expected routes generated.
+
+[PASS] Node 22 / Hostinger WASM build simulation
+- NEXT_TEST_WASM=1 npx node@22.14.0 node_modules/next/dist/bin/next build --webpack
+- next.config.mjs loaded.
+- Compiled successfully; all expected routes generated; exit 0.
+
+[PASS] git diff --check
+- Exit 0.
+
+[PASS] git diff --cached --check
+- Exit 0.
+
+[PASS] Secret scan of the six resolved files
+- No real high-entropy credentials.
+- 5 matches in .env.example are placeholder connection strings only
+  (DATABASE_URL, MIGRATION_DATABASE_URL, TEST_DATABASE_URL,
+  TEST_DATABASE_ADMIN_URL, BOOTSTRAP_DATABASE_URL).
+- No .env.local, secret key, token, or real database URL was staged or
+  introduced.
+
+7. SKIPPED TESTS AND REASONS
+----------------------------
+
+- 39 Vitest live/database tests were skipped because the required disposable
+  test database and destructive-test opt-ins are not configured in this
+  environment. They were not fabricated as passing.
+- No production database, migration-status, audit-DDL, administrator relink, or
+  Hostinger smoke test was run. Those require separate production approval.
+- `npm run test:e2e` was not skipped; it passed 3/3 with local development Clerk
+  configuration.
+
+8. FINAL GIT STATUS
+-------------------
+
+Branch: feature/hostinger-production-readiness
+HEAD: b1274b25cbe01820c54c747e116f13955c321e8e
+MERGE_HEAD: dc2ef38e46b15c9f03cec41295ea17214ef9a69c
+Merge base: 42f4c7e11d5d9fa372956e159788bbd408a4f1cb
+
+Status summary:
+- "All conflicts fixed but you are still merging."
+- No unmerged paths remain.
+- No staged content changes versus HEAD (the resolved merge tree equals the PR
+  head).
+- Pre-existing user modifications remain unstaged:
+  README.md, docs/00-governance/CONFLICT_REGISTER.md,
+  docs/00-governance/STATUS_AND_APPROVAL.md,
+  docs/00-governance/V1_0_DECISION_AND_APPROVAL_REGISTER.md, docs/README.md.
+- The pre-existing next-env.d.ts modification was regenerated by the build and
+  now matches HEAD. It was not part of the conflict resolution.
+- Existing untracked reports, database SQL, documentation, and .opencode
+  tooling remain untracked.
+- This report is untracked and was not staged or committed.
+- No merge commit was created. The local merge remains uncommitted for review.
+
+9. CONFIRMATIONS
+----------------
+
+[CONFIRMED] PR #6 was not merged into main.
+[CONFIRMED] No push was performed.
+[CONFIRMED] No rebase or reset was performed.
+[CONFIRMED] No force-push was performed.
+[CONFIRMED] No merge commit was created.
+[CONFIRMED] No production Supabase operation, migration, audit DDL, or
+administrator Clerk relink was performed.
+[CONFIRMED] No production employee, role, permission, RLS, grant, or ownership
+change was made.
+[CONFIRMED] Vercel was not changed.
+[CONFIRMED] No secret was printed, exposed, staged, or committed.
+[CONFIRMED] No unrelated application file was changed by the resolution.
+
+10. OUTSTANDING ISSUES REQUIRING SEPARATE DECISIONS
+---------------------------------------------------
+
+1. Release strategy: PR #6 is based on the v1.0 feature branch, while main is a
+   squash of that work. The PR remains a large tree-level merge, not just the
+   Hostinger commits.
+2. Migration workflow: drizzle.config.ts requires MIGRATION_DATABASE_URL.
+   Confirm developers/CI set it for migration commands and that it remains
+   distinct from DATABASE_URL.
+3. Playwright: @playwright/test and tests/e2e are present and pass locally, but
+   the existing CI workflow runs npm test, not npm run test:e2e. Adding an e2e
+   CI job and browser installation is a separate decision.
+4. Hostinger fallback: @next/swc-wasm-nodejs is a large pinned fallback. Accept
+   the size/behavior tradeoff or provide a compatible Node/GLIBC environment.
+5. The maintenance audit DDL and production administrator relink remain separate
+   production approvals. This resolution does not apply or execute them.
+6. The E2E run used local development Clerk keys; a production Clerk/Hostinger
+   smoke test remains external and must not use real patient data.
+7. Four moderate dev-only npm audit advisories remain through drizzle-kit's
+   esbuild toolchain; production audit is 0. Do not apply the suggested breaking
+   downgrade without review.
+
+FINAL STATUS
+------------
+
+Conflicts resolved: 6/6
+Resolution source: feature/hostinger-production-readiness (all six)
+Verification: PASS
+Merge commit: NONE
+Push: NONE
+PR #6 merged: NO
+Production changes: NONE
+Next action: review this report and the uncommitted local merge state; await
+separate authorization before committing, pushing, or merging anything.

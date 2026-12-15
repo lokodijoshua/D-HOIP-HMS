@@ -5,10 +5,9 @@ import { DepartmentSettingsForm } from "@/components/departments/DepartmentForms
 import styles from "@/components/departments/Departments.module.css";
 import { parseDepartmentId } from "@/modules/departments/domain/validation";
 import { getDepartmentDetail } from "@/modules/departments/server/service";
-import { PERMISSIONS } from "@/server/auth/permissions";
 import {
+  canManageDepartment,
   getCurrentEmployee,
-  hasPermission,
   StaffPermissionDeniedError,
 } from "@/server/auth/staff";
 
@@ -51,13 +50,7 @@ export default async function DepartmentDetailPage({
     notFound();
   }
 
-  const canManageAll =
-    hasPermission(employee, PERMISSIONS.departmentAdminAll) ||
-    hasPermission(employee, PERMISSIONS.systemAdmin);
-  const canManage =
-    canManageAll ||
-    (hasPermission(employee, PERMISSIONS.departmentManage) &&
-      employee.departmentIds.includes(department.id));
+  const canManage = canManageDepartment(employee, department.id);
 
   return (
     <div className={styles.page}>

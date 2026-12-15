@@ -1,0 +1,660 @@
+DHOIP-MAINTENANCE-AUDIT-FINAL-TECHNICAL-REVIEW
+================================================
+
+Authorization: READ-ONLY INVESTIGATION AND DESIGN
+Implementation: NOT AUTHORIZED
+Database changes: NONE
+Employee Clerk relinking: NOT EXECUTED
+
+1. EXECUTIVE DECISION
+----------------------
+
+[RECOMMENDED] Option A remains the preferred architecture: a dedicated
+append-only maintenance audit table, atomic with the one-time identity update.
+
+[BLOCKER] The design is not yet executable through a verified legitimate
+production connection. The current administrative connection is the
+`postgres` role. It has BYPASSRLS and inherited application table privileges,
+but:
+- it does not have CREATE privilege on schema `dhoip`;
+- its membership in `dhoip_owner` has `set_option = false` and
+  `pg_has_role(..., 'USAGE') = false`;
+- therefore `SET LOCAL ROLE dhoip_owner` is not established as permitted.
+
+[BLOCKER] The owner-only RLS policy is not a complete confidentiality boundary.
+Platform roles with BYPASSRLS or superuser status can bypass RLS. This is an
+accepted platform-level limitation, not an application-role permission.
+
+[UNVERIFIED] The actual RLS behavior under a `SET ROLE dhoip_owner` session was
+not executed, per the prohibition on role-switching execution.
+
+Overall: [RECOMMENDED] Option A design; [BLOCKER] implementation and execution
+until an approved owner-capable migration/maintenance connection is established.
+
+2. VERIFIED CURRENT PRODUCTION FACTS
+------------------------------------
+
+[VERIFIED] Current connection:
+- `current_user` = `postgres`
+- `session_user` = `postgres`
+- `is_superuser` = off
+- `postgres` has `rolbypassrls = true`
+- `postgres` has `rolinherit = true`
+- `postgres` has CREATEROLE and CREATEDB
+
+[VERIFIED] Relevant roles:
+- `dhoip_owner`: NOLOGIN, NOINHERIT, no superuser, no bypassrls.
+- `dhoip_migrator`: NOLOGIN, NOINHERIT, no superuser, no bypassrls.
+- `dhoip_app`: LOGIN, NOINHERIT, no superuser, no bypassrls.
+- `authenticated`: NOLOGIN, INHERIT, no superuser, no bypassrls.
+- `anon`: NOLOGIN, INHERIT, no superuser, no bypassrls.
+- `postgres`: LOGIN, BYPASSRLS, CREATEROLE, CREATEDB.
+- `service_role`: NOLOGIN, BYPASSRLS.
+- `supabase_admin`: LOGIN, SUPERUSER, BYPASSRLS.
+- `supabase_etl_admin`: LOGIN, BYPASSRLS.
+- `supabase_read_only_user`: LOGIN, BYPASSRLS.
+
+[VERIFIED] `postgres` membership in `dhoip_owner`:
+- member = `postgres`
+- admin_option = true
+- inherit_option = false
+- set_option = false
+- `pg_has_role('postgres','dhoip_owner','MEMBER')` = true
+- `pg_has_role('postgres','dhoip_owner','USAGE')` = false
+
+[VERIFIED] Schema ownership and privileges:
+- Schema `dhoip` owner = `dhoip_owner`.
+- `dhoip_owner` has USAGE and CREATE on `dhoip`.
+- `postgres` has USAGE on `dhoip` but not CREATE.
+- `postgres` has SELECT/INSERT on `dhoip.employee_audit_events` and
+  SELECT/UPDATE on `dhoip.employees` through inherited `authenticated`
+  privileges.
+- `dhoip_owner` has owner-level access on these objects.
+
+[VERIFIED] Existing audit tables:
+- `dhoip.employee_audit_events`
+- `dhoip.clinical_audit_events`
+- `dhoip.department_audit_events`
+- `dhoip.patient_audit_events`
+All are owned by `dhoip_owner`, have RLS enabled, and FORCE RLS enabled.
+
+[VERIFIED] Existing audit grants:
+- `authenticated` has SELECT and INSERT on each audit table.
+- No UPDATE or DELETE grant to `authenticated` was found.
+- `dhoip_owner` retains full privileges.
+- Existing audit history is append-only for application roles.
+
+[VERIFIED] `dhoip.employee_audit_events`:
+- `actor_id` is NOT NULL.
+- `actor_id` references `dhoip.employees(id)` ON DELETE RESTRICT.
+- `employee_id` references `dhoip.employees(id)` ON DELETE RESTRICT.
+- `action` is text with no check constraint or database allowlist.
+- No triggers.
+- Existing events: 3; one distinct actor; bootstrap is self-attributed,
+  created-employee events are attributed to that same actor.
+- No maintenance/system actor exists.
+
+[VERIFIED] Existing default privileges:
+- For role `dhoip_owner` in schema `dhoip`, default table/sequence/function
+  privileges are revoked from PUBLIC, anon, and authenticated.
+- There is no verified default privilege entry that would grant application
+  roles access to a new `dhoip_owner`-owned table in `dhoip`.
+
+[VERIFIED] Cryptographic functions:
+- `pg_catalog.sha256(bytea)` exists and returns bytea.
+- `extensions.digest(text, text)` and `extensions.digest(bytea, text)` exist.
+- `pgcrypto` 1.3 is installed in schema `extensions`.
+
+3. EXACT APPROVED MAINTENANCE EXECUTION MODEL
+---------------------------------------------
+
+Status: [BLOCKER] No verified existing connection can both:
+- create the proposed table under `dhoip_owner`; and
+- execute the maintenance transaction under the owner role.
+
+[VERIFIED] Current `postgres` connection:
+- cannot CREATE in schema `dhoip`;
+- cannot SET ROLE to `dhoip_owner` according to catalog evidence
+  (`set_option=false`, `USAGE=false`);
+- has BYPASSRLS and inherited app privileges, which are too broad for normal
+  maintenance;
+- does not have a direct grant on the proposed new audit table.
+
+[VERIFIED] `dhoip_owner`:
+- is not a login role;
+- owns the schema and tables;
+- has the required schema/table privileges;
+- cannot be connected to directly.
+
+[VERIFIED] `dhoip_migrator`:
+- is not a login role;
+- is disabled/not to be enabled;
+- cannot be used for this task.
+
+[UNVERIFIED] Whether an approved Supabase platform role that can set
+`dhoip_owner` exists without changing membership. The current `postgres`
+connection is not sufficient by catalog evidence, and no role-switch test was
+executed.
+
+[RECOMMENDED] Execution must wait for one of these separately approved paths:
+1. An approved owner-capable migration/maintenance connection that can
+   `SET LOCAL ROLE dhoip_owner` without changing runtime roles.
+2. A separately approved, least-privilege maintenance principal with explicit
+   table privileges and a documented lifecycle.
+3. A separately approved platform-admin procedure, with the BYPASSRLS /
+   superuser risk explicitly accepted.
+
+[RECOMMENDED] Do not use `dhoip_app` or the Hostinger runtime account.
+[RECOMMENDED] Do not enable `dhoip_migrator`.
+[RECOMMENDED] Do not grant or alter role memberships for this task.
+
+Proposed connection/role-switching sequence, NOT EXECUTED:
+
+  -- Connect using the separately approved owner-capable maintenance credential.
+  BEGIN;
+  SET LOCAL ROLE dhoip_owner;
+  SET LOCAL search_path = dhoip, pg_catalog;
+
+  -- Verify:
+  SELECT current_user, session_user;
+
+  -- Execute the approved maintenance transaction.
+  -- ...
+
+  COMMIT;
+
+[UNVERIFIED] If `SET LOCAL ROLE dhoip_owner` fails, stop; do not fall back to
+`postgres` direct access or runtime credentials.
+
+4. FINAL AUDIT-TABLE SCHEMA
+----------------------------
+
+[RECOMMENDED] Schema name: `dhoip.maintenance_audit_events`.
+[RECOMMENDED] Owner: `dhoip_owner`.
+[RECOMMENDED] Append-only for application roles.
+
+Proposed DDL, NOT EXECUTED:
+
+  create table dhoip.maintenance_audit_events (
+    id uuid primary key default gen_random_uuid(),
+
+    target_employee_id uuid not null
+      references dhoip.employees(id) on delete restrict,
+
+    operation text not null,
+    operator_type text not null,
+    operator_reference text not null,
+    approval_reference text not null,
+    change_reference text not null,
+    reason text not null,
+    execution_source text not null,
+    result text not null,
+
+    before_state_hash text not null,
+    after_state_hash text not null,
+    evidence jsonb not null default '{}'::jsonb,
+
+    occurred_at timestamptz not null default now(),
+
+    constraint maintenance_audit_events_operation_check
+      check (length(btrim(operation)) > 0),
+
+    constraint maintenance_audit_events_operator_type_check
+      check (operator_type in ('human', 'service', 'database-owner')),
+
+    constraint maintenance_audit_events_operator_reference_check
+      check (length(btrim(operator_reference)) > 0),
+
+    constraint maintenance_audit_events_approval_reference_check
+      check (length(btrim(approval_reference)) > 0),
+
+    constraint maintenance_audit_events_change_reference_check
+      check (length(btrim(change_reference)) > 0),
+
+    constraint maintenance_audit_events_reason_check
+      check (length(btrim(reason)) > 0),
+
+    constraint maintenance_audit_events_execution_source_check
+      check (execution_source in ('manual-sql', 'maintenance-script', 'application')),
+
+    constraint maintenance_audit_events_result_check
+      check (result in ('succeeded', 'failed')),
+
+    constraint maintenance_audit_events_before_hash_check
+      check (before_state_hash ~ '^[0-9a-f]{64}$'),
+
+    constraint maintenance_audit_events_after_hash_check
+      check (after_state_hash ~ '^[0-9a-f]{64}$'),
+
+    constraint maintenance_audit_events_distinct_state_hash_check
+      check (before_state_hash <> after_state_hash),
+
+    constraint maintenance_audit_events_evidence_object_check
+      check (jsonb_typeof(evidence) = 'object')
+  );
+
+  create unique index maintenance_audit_events_change_reference_key
+    on dhoip.maintenance_audit_events (change_reference);
+
+  create index maintenance_audit_events_target_at_idx
+    on dhoip.maintenance_audit_events (target_employee_id, occurred_at);
+
+[RECOMMENDED] `change_reference` is the idempotency key. A retry with the same
+reference must conflict rather than duplicate the record.
+
+[RECOMMENDED] `before_state_hash` and `after_state_hash` are SHA-256 lowercase
+hex strings. Raw Clerk identifiers are not stored.
+
+[RECOMMENDED] `result` is `succeeded` for the committed transaction. A failed
+attempt is not recorded because the operation is atomic. If failed attempts
+must be recorded, design a separate failure log; do not weaken this table.
+
+5. FINAL RLS AND PERMISSION DESIGN
+----------------------------------
+
+[RECOMMENDED] Table creation and ownership:
+- Create the table as `dhoip_owner`.
+- If created under another role, `ALTER TABLE ... OWNER TO dhoip_owner` only
+  after explicit ownership-transfer approval.
+- Do not rely on role inheritance for ownership.
+
+[RECOMMENDED] RLS:
+- `ALTER TABLE dhoip.maintenance_audit_events ENABLE ROW LEVEL SECURITY;`
+- `ALTER TABLE dhoip.maintenance_audit_events FORCE ROW LEVEL SECURITY;`
+- `REVOKE ALL ON dhoip.maintenance_audit_events FROM PUBLIC, anon, authenticated, dhoip_app, service_role;`
+- Create only the owner policy:
+  `CREATE POLICY maintenance_audit_events_owner_all ON dhoip.maintenance_audit_events FOR ALL TO dhoip_owner USING (true) WITH CHECK (true);`
+
+[VERIFIED] Under `current_user = dhoip_owner`, FORCE RLS applies and the owner
+policy permits the operation. [UNVERIFIED] This exact execution context was not
+tested because role switching was not executed.
+
+[VERIFIED] BYPASSRLS and superuser roles bypass RLS:
+- `postgres` has BYPASSRLS.
+- `service_role` has BYPASSRLS.
+- `supabase_admin` is SUPERUSER and BYPASSRLS.
+- `supabase_etl_admin` and `supabase_read_only_user` have BYPASSRLS.
+
+This means the owner-only policy protects against application roles, not
+against platform administrators. If platform-admin bypass is unacceptable, the
+audit table cannot be made tamper-proof against those roles by RLS alone.
+
+[VERIFIED] Default privileges for `dhoip_owner` in schema `dhoip` revoke
+application access. [RECOMMENDED] Still issue explicit revokes on the new table
+to avoid dependency on defaults.
+
+[RECOMMENDED] No grant to `authenticated`, `anon`, `dhoip_app`, or
+`service_role` in this phase.
+
+[RECOMMENDED] A future read-only audit role may receive SELECT only after a
+separate least-privilege review. Do not create it now.
+
+[BLOCKER] Current execution role cannot create the table under `dhoip_owner`;
+the migration path must be separately approved before this design is
+implemented.
+
+6. HASH CALCULATION AND VERIFICATION DESIGN
+-------------------------------------------
+
+[RECOMMENDED] Use SHA-256 over a canonical JSON serialization of the actual
+database state. Compute the hashes inside the transaction, not from externally
+supplied strings.
+
+State fields to include:
+- canonical schema version, e.g. `"v": 1`;
+- target employee ID;
+- employee number;
+- email;
+- status;
+- Clerk identity mapping;
+- sorted role keys;
+- sorted department IDs;
+- sorted permission keys.
+
+Canonicalization rules:
+- JSON object;
+- one fixed field order via `jsonb_build_object`;
+- no whitespace;
+- arrays sorted ascending;
+- null normalized to JSON null or an explicit empty array where applicable;
+- encode the JSON text as UTF-8;
+- SHA-256, lowercase hex.
+
+Recommended SQL expression:
+
+  encode(
+    pg_catalog.sha256(
+      convert_to(
+        jsonb_build_object(
+          'v', 1,
+          'employee_id', v_target_id::text,
+          'employee_number', v_employee_number,
+          'email', v_email,
+          'status', v_status,
+          'clerk_user_id', v_mapping,
+          'roles', coalesce((
+            select jsonb_agg(r.key order by r.key)
+            from dhoip.employee_roles er
+            join dhoip.roles r on r.id = er.role_id
+            where er.employee_id = v_target_id
+              and er.revoked_at is null
+              and r.active
+          ), '[]'::jsonb),
+          'departments', coalesce((
+            select jsonb_agg(ed.department_id::text order by ed.department_id)
+            from dhoip.employee_departments ed
+            where ed.employee_id = v_target_id
+              and ed.revoked_at is null
+          ), '[]'::jsonb),
+          'permissions', coalesce((
+            select jsonb_agg(rp.permission_key order by rp.permission_key)
+            from dhoip.employee_roles er
+            join dhoip.role_permissions rp on rp.role_id = er.role_id
+            where er.employee_id = v_target_id
+              and er.revoked_at is null
+          ), '[]'::jsonb)
+        )::text,
+        'UTF8'
+      )
+    ),
+    'hex'
+  )
+
+[RECOMMENDED] Compute `v_before_hash` before the update and `v_after_hash`
+after the update, both from actual database state. Do not accept the hashes as
+caller input. Verify both are 64 lowercase hex characters and that they differ.
+Insert the computed values into the audit row.
+
+[RECOMMENDED] Include the Clerk mapping in the hash so the before/after evidence
+proves the mapping changed. The raw Clerk value exists only in memory and is not
+stored in the audit row. [RECOMMENDED] Do not include passwords, tokens, or
+connection strings.
+
+[RECOMMENDED] Unkeyed SHA-256 is sufficient here because Clerk User IDs are
+high-entropy and the audit table is access-restricted. A keyed HMAC would
+require an external key-management process and would complicate independent
+verification. If email is considered too low-entropy for the threat model,
+exclude email from the hash or use an approved HMAC key; otherwise keep the
+simpler SHA-256 design.
+
+[RECOMMENDED] Independent post-operation verification recomputes the after-hash
+from current state and compares it with the stored value. The before-hash can
+be independently reconstructed only from the known pre-change mapping and
+state; it is evidence, not a secret.
+
+7. OPERATOR AND APPROVAL PROVENANCE REQUIREMENTS
+------------------------------------------------
+
+[RECOMMENDED] Field meanings:
+- `operator_type`: the actual category: `human`, `service`, or
+  `database-owner`.
+- `operator_reference`: the stable identity of the approved operator from an
+  authoritative external record. It must not be an invented value and must not
+  default to `DHC-ADMIN-0001`.
+- `approval_reference`: the immutable owner approval/change record that
+  authorized this operation. It must exist before execution.
+- `change_reference`: a unique idempotency key derived from the approved change
+  record. It must not be invented at runtime merely to satisfy a constraint.
+- `execution_source`: the actual method, e.g. `manual-sql`,
+  `maintenance-script`, or `application`.
+
+[BLOCKER] A manually supplied string is not proof of authorization. The
+database cannot verify owner approval, operator identity, or the authority of
+the connection.
+
+[RECOMMENDED] Minimum evidence before execution:
+1. A recorded owner approval with a stable approval/change reference.
+2. The actual operator identity, independently verified outside the database.
+3. Explicit authorization scope: target employee, operation, maintenance
+   window, and rollback owner.
+4. A pre-change backup or recovery confirmation.
+5. A second-person review of the exact transaction and target.
+6. The approved owner-capable connection identity and role.
+7. Expected old and new mapping confirmation without exposing identifiers in
+   reports.
+
+[RECOMMENDED] If the operator is not an employee, do not create an employee
+record. Use the maintenance audit table's operator fields and the external
+approval record.
+
+[RECOMMENDED] If the operator is an employee and actually performed the
+operation, that fact may be recorded, but it does not permit using the target
+administrator as a default actor.
+
+8. CORRECTED RELINKING TRANSACTION DESIGN
+------------------------------------------
+
+Status: [BLOCKER] Do not execute until the execution-role gate and approval
+provenance are satisfied.
+
+The transaction must:
+- use an approved owner-capable maintenance connection;
+- set transaction isolation to SERIALIZABLE;
+- optionally use a maintenance window and lock the employee/assignment tables
+  to prevent concurrent staff changes;
+- lock the exact target employee row;
+- verify exactly one active target;
+- verify the old mapping;
+- verify the production identity differs and has zero collisions;
+- verify active system_admin;
+- compute the before hash from actual state;
+- update only `clerk_user_id` and `updated_at`;
+- require exactly one updated row;
+- compute the after hash from actual state;
+- verify hashes and preserve employee number, email, status, role, permission,
+  and department state;
+- insert the maintenance audit row atomically;
+- verify audit insertion;
+- commit only after all checks pass.
+
+Pseudocode:
+
+  -- Approved owner-capable connection only.
+  BEGIN;
+  SET TRANSACTION ISOLATION LEVEL SERIALIZABLE;
+  SET LOCAL ROLE dhoip_owner;
+  SET LOCAL search_path = dhoip, pg_catalog;
+
+  -- Optional strict maintenance window:
+  -- LOCK TABLE dhoip.employee_roles, dhoip.employee_departments
+  --   IN SHARE ROW EXCLUSIVE MODE;
+
+  SELECT pg_advisory_xact_lock(748291);
+
+  -- Bind from a secure local input mechanism, never from report output:
+  -- :prod_clerk_id
+  -- :old_clerk_id
+  -- :operator_reference
+  -- :approval_reference
+  -- :change_reference
+
+  SELECT count(*) = 1, bool_and(status = 'active')
+  FROM dhoip.employees
+  WHERE employee_number = 'DHC-ADMIN-0001';
+
+  SELECT id, clerk_user_id, employee_number, email, status
+  INTO v_target_id, v_old_mapping, v_employee_number, v_email, v_status
+  FROM dhoip.employees
+  WHERE employee_number = 'DHC-ADMIN-0001'
+  FOR UPDATE;
+
+  -- Abort unless target exists, active, and old mapping matches :old_clerk_id.
+  -- Abort if old mapping already equals :prod_clerk_id.
+  -- Abort if any other employee owns :prod_clerk_id.
+  -- Abort unless an active system_admin assignment exists.
+
+  v_before_hash := sha256(canonical_state(v_target_id, v_old_mapping));
+  -- 64 lowercase hex validation.
+
+  UPDATE dhoip.employees
+  SET clerk_user_id = :prod_clerk_id,
+      updated_at = now()
+  WHERE id = v_target_id
+    AND clerk_user_id = v_old_mapping;
+
+  -- GET DIAGNOSTICS v_updated = ROW_COUNT; require 1.
+
+  v_after_hash := sha256(canonical_state(v_target_id, :prod_clerk_id));
+
+  -- Require 64 lowercase hex, v_before_hash <> v_after_hash.
+  -- Verify employee number, email, status, active system_admin, permissions,
+  -- department assignments, role assignments, and no production collision.
+  -- Verify old mapping no longer resolves.
+
+  INSERT INTO dhoip.maintenance_audit_events (
+    target_employee_id, operation, operator_type, operator_reference,
+    approval_reference, change_reference, reason, execution_source, result,
+    before_state_hash, after_state_hash, evidence
+  ) VALUES (
+    v_target_id, 'employee.clerk_identity.relink', 'human',
+    :operator_reference, :approval_reference, :change_reference,
+    'One-time System Administrator Clerk identity relink approved by owner.',
+    'manual-sql', 'succeeded', v_before_hash, v_after_hash,
+    jsonb_build_object(
+      'target_employee_number', 'DHC-ADMIN-0001',
+      'target_active', true,
+      'system_admin_role', true,
+      'collision_count', 0,
+      'row_update_count', 1
+    )
+  );
+
+  -- Verify audit row exists exactly once for :change_reference.
+  -- Require all postconditions before commit.
+  COMMIT;
+
+[BLOCKER] Concurrency:
+- `FOR UPDATE` protects the target employee row.
+- It does not prevent concurrent insertion/update of role or department
+  assignments.
+- The optional assignment-table lock or SERIALIZABLE isolation plus
+  verification is required for strict preservation.
+- Use an approved maintenance window; do not assume application traffic is
+  quiescent.
+
+[RECOMMENDED] On any precondition, hash, audit, uniqueness, or role failure,
+raise an exception and roll back. Do not partially commit.
+
+[RECOMMENDED] `change_reference` is unique. A retry after a successful commit
+must fail the uniqueness check; a retry after a rolled-back attempt may proceed.
+
+9. ROLLBACK AND POST-COMMIT VERIFICATION
+-----------------------------------------
+
+[RECOMMENDED] Rollback:
+- Any exception rolls back the update and audit insert.
+- Audit insert failure rolls back the mapping update.
+- Unique conflict rolls back the transaction.
+- Connection loss before COMMIT rolls back.
+- No DDL, DELETE, or role change is part of the relinking transaction.
+- If post-commit verification fails, stop and preserve evidence; do not
+  automatically update again. Obtain separate approval for any corrective write.
+
+[RECOMMENDED] Post-commit verification:
+1. Production mapping resolves to exactly one employee.
+2. That employee is `DHC-ADMIN-0001`.
+3. Employee is active.
+4. Active `system_admin` remains.
+5. Old mapping no longer resolves.
+6. Employee number, email, status, roles, permissions, and department
+   assignments are unchanged.
+7. Recompute the canonical after-state hash and compare with the stored
+   `after_state_hash`.
+8. Exactly one maintenance audit row exists for the approved
+   `change_reference`.
+9. Operator/approval references are present and match the external approval
+   record.
+10. Other employee rows and non-target assignments have unchanged hashes.
+
+[RECOMMENDED] Store additional evidence hashes in `evidence`:
+- target profile hash excluding Clerk mapping;
+- target role/permission/department hash;
+- non-target employee hash;
+- non-target role/department assignment hash.
+These are hashes only; no raw identifiers.
+
+10. REMAINING RISKS AND UNRESOLVED ASSUMPTIONS
+-----------------------------------------------
+
+[BLOCKER] No verified owner-capable connection path:
+- current `postgres` cannot CREATE in `dhoip`;
+- current `postgres` cannot SET ROLE to `dhoip_owner` per catalog evidence;
+- `dhoip_owner` and `dhoip_migrator` are NOLOGIN;
+- no role/membership/privilege changes are authorized in this task.
+
+[BLOCKER] RLS is not a defense against platform BYPASSRLS/superuser roles.
+[UNVERIFIED] The actual owner-role RLS behavior was not executed.
+[RECOMMENDED] Accept the platform-admin trust boundary explicitly or design a
+separate tamper-evident audit sink outside the database.
+
+[RECOMMENDED] Operator approval and identity are external facts. The database
+can record references but cannot prove authorization.
+
+[RECOMMENDED] Failed maintenance attempts are not recorded by this atomic
+success-only table. A separate failure log or external incident process is
+required if that evidence is necessary.
+
+[RECOMMENDED] Strict preservation of assignments requires a maintenance window
+or broader locking. This is not yet approved.
+
+[RECOMMENDED] The maintenance audit table is not visible in the existing staff
+UI. A future read-only viewer would require separate application work.
+
+[RECOMMENDED] The existing employee audit actor model remains untouched; no new
+employee or role is created.
+
+11. IMPLEMENTATION AND APPROVAL GATES
+-------------------------------------
+
+[BLOCKER] G0. Do not execute the relinking transaction.
+[RECOMMENDED] G1. Owner approves Option A and the final schema.
+[RECOMMENDED] G2. A legitimate owner-capable migration/maintenance connection
+is approved, without enabling `dhoip_migrator` for runtime and without broad
+role grants.
+[RECOMMENDED] G3. Migration ownership, RLS, revokes, and owner policy are
+reviewed and tested in a non-production database.
+[RECOMMENDED] G4. Owner supplies the actual operator reference, approval
+reference, and unique change reference through an approved external process.
+[RECOMMENDED] G5. A current backup and recovery owner are confirmed.
+[RECOMMENDED] G6. A maintenance window, optional assignment locks, and
+second-person review are approved.
+[RECOMMENDED] G7. The migration is applied by the approved process.
+[RECOMMENDED] G8. The relinking transaction is separately authorized and
+executed.
+[RECOMMENDED] G9. Post-commit verification and evidence retention are completed.
+[RECOMMENDED] G10. Do not create an employee, role, or Clerk identity to solve
+the audit-attribution problem.
+
+12. FILES AND EVIDENCE INSPECTED
+--------------------------------
+
+Repository files inspected:
+- drizzle/0000_foundation.sql
+- drizzle/0001_foundation_security.sql
+- drizzle/0002_optimal_human_robot.sql
+- drizzle/0003_faulty_scorpion.sql
+- src/server/db/schema/staff.ts
+- src/server/db/schema/clinical.ts
+- src/server/db/schema/patient-registry.ts
+- src/modules/staff/server/service.ts
+- package.json
+- next.config.ts
+
+Production database catalogs inspected read-only:
+- pg_roles
+- pg_auth_members
+- pg_namespace
+- pg_class
+- pg_policies
+- information_schema.role_table_grants
+- pg_default_acl
+- pg_extension
+- pg_proc
+- pg_has_role / has_schema_privilege / has_table_privilege
+
+No source file, migration, role, grant, policy, table, employee, Clerk mapping,
+or Git state was changed. The only file created is this review report.
+
+STOP.
+No implementation, DDL, migration, role change, grant, relinking, deployment,
+or database modification was performed.

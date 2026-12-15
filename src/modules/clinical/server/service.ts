@@ -1,6 +1,7 @@
-import { and, asc, desc, eq, sql } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, sql } from "drizzle-orm";
 import {
   hasPermission,
+  requireActiveDepartment,
   requirePermission,
   StaffPermissionDeniedError,
   withCurrentEmployee,
@@ -128,12 +129,7 @@ function requireWorkspacePermission(employee: Parameters<typeof hasPermission>[0
 }
 
 function requireClinicalDepartment(employee: Parameters<typeof hasPermission>[0]): void {
-  if (
-    !employee.roleKeys.includes("system_admin") &&
-    employee.activeDepartmentIds.length === 0
-  ) {
-    throw new StaffPermissionDeniedError("encounter.department");
-  }
+  requireActiveDepartment(employee);
 }
 
 async function encounterRows(
@@ -180,7 +176,12 @@ export async function getClinicalWorkspace(
     requireClinicalDepartment(employee);
     const patientRepository = new DrizzlePatientRepository(
       tx as unknown as Database,
-      { subject: employee.clerkUserId, label: employee.displayName },
+      {
+        subject: employee.clerkUserId,
+        label: employee.displayName,
+        employeeId: employee.id,
+        departmentIds: employee.departmentIds,
+      },
       true,
     );
     const patient = await patientRepository.getProfile(patientId);
@@ -193,7 +194,12 @@ export async function getClinicalWorkspace(
     const departmentRows = await tx
       .select({ id: departments.id, code: departments.code, name: departments.name })
       .from(departments)
-      .where(eq(departments.active, true))
+      .where(
+        and(
+          eq(departments.active, true),
+          inArray(departments.id, employee.activeDepartmentIds),
+        ),
+      )
       .orderBy(asc(departments.name));
     const activeEncounter =
       summaries.find(
@@ -250,7 +256,13 @@ export async function listPatientEncounters(
   patientId: string,
 ): Promise<EncounterSummary[]> {
   return withCurrentEmployee(async (tx, employee) => {
-    requirePermission(employee, PERMISSIONS.patientRead);
+    if (
+      !hasPermission(employee, PERMISSIONS.encounterRead) &&
+      !hasPermission(employee, PERMISSIONS.encounterReadAll)
+    ) {
+      throw new StaffPermissionDeniedError("encounter.read");
+    }
+    requireClinicalDepartment(employee);
     const rows = await encounterRows(tx, eq(encounters.patientId, patientId));
     return rows.map(mapEncounter);
   });
@@ -277,6 +289,9 @@ export async function startEncounter(
       .limit(1);
     if (!department || !department.active) {
       throw new Error("Select an active department.");
+    }
+    if (!employee.activeDepartmentIds.includes(input.departmentId)) {
+      throw new StaffPermissionDeniedError("encounter.department");
     }
 
     try {

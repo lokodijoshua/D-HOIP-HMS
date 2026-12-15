@@ -388,10 +388,83 @@ boundaries, milestones, and decisions.
 **Risk accepted:** documentation risk only. No production, clinical, financial, or real-data risk is
 accepted.
 
+Subsequent hospital approval of DEC-013, DEC-006, and CR-015 is recorded separately in §13; it does
+not retroactively change this documentation authorization.
+
 Gate status is unchanged. Gate 1 evidence is in preparation, but Gate 1 is not approved. Gates 0-5
 remain blocked to the extent recorded in section 7, and Gates 6-8 remain not started.
 
-## 13. Related documents
+## 13. Recorded hospital approval confirmation — DEC-013, DEC-006, CR-015
+
+**Status:** APPROVED — policy direction confirmed. The approver personal name and a signed copy
+remain missing.
+**Decision IDs:** DEC-013, DEC-006, CR-015.
+**Approval source:** Hospital Management Decision & Approval Document, first approval; approved by
+the Hospital Owner / Manager on 24 November 2026 through WhatsApp; relayed by the project owner.
+**Approver:** Hospital Owner / Manager.
+**Approver personal name:** NOT PROVIDED.
+**Date:** 24 November 2026.
+**Channel:** WhatsApp.
+**Signed copy:** NOT AVAILABLE.
+**Expiry or review date:** NOT PROVIDED.
+
+**Scope:** the approved policy direction for employee provisioning, minimum roles and permissions,
+and authentication/MFA/session policy, as recorded in
+[`V1_0_DECISION_AND_APPROVAL_REGISTER.md`](V1_0_DECISION_AND_APPROVAL_REGISTER.md) §2.1.
+
+**Conditions:** as recorded in the decision register §2.1, including Administration/HR ownership of
+employee lifecycle authorization; System Administrator execution of technical account creation and
+linking; no public self-registration; no automatic first-user administrator bootstrap; no shared
+accounts; separate employee and login identities; active correctly linked employees only; minimum
+fixed roles and explicit permissions; deny-by-default; department membership does not grant patient
+or encounter access; System Administrator has no implicit clinical or patient-record access; MFA
+for privileged roles first and all staff before production; additional protection for sensitive
+actions; configurable session controls with documented secure defaults.
+
+**Evidence links:** project-owner confirmation in the current governance-closure task;
+[`V1_0_DECISION_AND_APPROVAL_REGISTER.md`](V1_0_DECISION_AND_APPROVAL_REGISTER.md) §2.1;
+[`CONFLICT_REGISTER.md`](CONFLICT_REGISTER.md) CR-015.
+
+**Risk accepted:** None recorded beyond the approved conditions. The approver personal name, signed
+copy, review date, and exact session-timeout values remain open evidence gaps.
+
+**Gate effect:** None. This approval does not approve Gate 5 or any other gate. Gate 5 remains
+**BLOCKED** until its own technical evidence and authorization are recorded.
+
+## 14. Recorded P0-A-G0 review authorization
+
+This records the separate P0-A implementation-plan gate **P0-A-G0**. It does not change the global
+Gate 0 status in §7.
+
+```text
+Decision / gate: P0-A-G0 - P0 design and P0-A plan review
+Decision ID: P0-A-G0
+Status: OWNER-APPROVED — REVIEW ONLY
+Approver role: Project owner
+Approver name: Not restated in this approval instruction; project records identify the project owner
+Date: 2026-11-27
+Scope:
+  - owner review and approval of the P0 design and P0-A implementation plan for review only;
+  - authorization to prepare the G1 approval package and perform safe read-only discovery;
+  - authorization to correct the G0/G1 records.
+Conditions:
+  - G1 is not approved and has not been executed;
+  - no Supabase project may be created;
+  - no database connection, SQL, role, schema, grant, migration, or credential action is authorized;
+  - no Supabase, Clerk, Vercel, or CI configuration may change;
+  - no secret or credential may be created, stored, or inspected;
+  - no application code, dependency, migration runner, or deployment work is authorized;
+  - no staging, commit, push, reset, stash, clean, or discard of existing work is authorized.
+Evidence links: Project-owner instruction in the current conversation, 2026-11-27:
+  "I approve P0-A-G0 for review only. Proceed to prepare G1, but do not create the Supabase project
+  or execute database operations."; P0_A_IMPLEMENTATION_PLAN.md §2.2.
+Gate effect: P0-A-G0 is satisfied for review only. G1 remains unapproved and unexecuted. Gate 3,
+Gate 4, Gate 5, and the global Gate 0 remain unchanged; P0-A-G0 does not approve them.
+Expiry or review date: Review when the G1 approval package is decided or the plan is superseded.
+Risk accepted: None recorded beyond the read-only preparation scope.
+```
+
+## 15. Related documents
 
 - `docs/00-governance/SOURCE_AUTHORITY.md`
 - `docs/00-governance/PRODUCTION_READINESS_REGISTER.md`

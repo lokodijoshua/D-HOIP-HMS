@@ -10,16 +10,35 @@
       "legacyBaseline": true
     },
     "0002_optimal_human_robot": {
-      "sha256": "54d63ff7bdd2068011bbe4fa9c472c51a6e9a2e200d17ba231002bca97eabcb5",
+      "sha256": "ce1f5673dc11c488de7f2b8a5ae575afdde931ef1116a52d8be364c14b8fbf7a",
+      "journalSha256Aliases": [
+        "54d63ff7bdd2068011bbe4fa9c472c51a6e9a2e200d17ba231002bca97eabcb5"
+      ],
       "legacyBaseline": true
     },
     "0003_faulty_scorpion": {
-      "sha256": "9f879f1f3b0540ae3a94a5952e771540ee3b2901524629317a09eb780e277702",
+      "sha256": "9357092eca74d05b01b2f472456d3b285e2d6466c3dd327e9baf5ed1615040a9",
+      "journalSha256Aliases": [
+        "9f879f1f3b0540ae3a94a5952e771540ee3b2901524629317a09eb780e277702"
+      ],
       "legacyBaseline": true
     },
     "0004_unknown_shotgun": {
-      "sha256": "e5be038af740f200c91dac958c6bf5bc2d50c6ede445fd384f77745c6a0c274a",
+      "sha256": "64345d80337f948089a88e0bb1050d39292b3e6f3625977206d349b72b06789e",
+      "journalSha256Aliases": [
+        "76ab10e31233dcb582ac24b885a3024111f16a77afc3ea1a866b160d8070fb6a",
+        "e5be038af740f200c91dac958c6bf5bc2d50c6ede445fd384f77745c6a0c274a"
+      ],
       "legacyBaseline": true
+    },
+    "0005_second_admin_provisioning": {
+      "sha256": "ef4cfb7ecce5df04dde0f828a10dcfecbc59759ac80e0aae144cdc081e3eb5ac"
+    },
+    "0006_system_admin_permission_separation": {
+      "sha256": "5fbfa5cc53a7bec885fdaf53745451de30bc097257a5600e4165583e65beacc0"
+    },
+    "0007_function_acl_and_default_hardening": {
+      "sha256": "c6442e9ff8d6ff40529d0a33f0bad8d15f5fd8af0fc1a0ab438881a576497c13"
     }
   }
 }

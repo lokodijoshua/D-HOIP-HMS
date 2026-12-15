@@ -1,18 +1,30 @@
 #!/usr/bin/env node
 
-import { createHash } from "node:crypto";
+import { randomInt } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import postgres from "postgres";
 import {
   assertNoApplicationTablesBeforeJournal,
   classifyDhoipTableNames,
-  LEGACY_STAGE_B_TABLES,
 } from "./migration-policy.mjs";
+import {
+  canonicalMigrationHash,
+  journalHashAccepted,
+  normalizeJournalAliases,
+} from "./migration-integrity.mjs";
+import {
+  MIGRATION_ROLE,
+  OWNER_ROLE,
+  PLATFORM_ADMIN_ROLE,
+  isApprovedAppOwnerMembership,
+  isExactPlatformBootstrapMembership,
+  validateOwnerGraph,
+} from "./migration-owner-graph.mjs";
+import { assertSecureMigrationDatabaseUrl } from "./database-connection-policy.mjs";
+import { auditFunctionAcl } from "./function-acl-policy.mjs";
 
 const ADVISORY_LOCK_KEY = 293270931792;
-const MIGRATION_ROLE = "dhoip_migrator";
-const OWNER_ROLE = "dhoip_owner";
 const JOURNAL_SCHEMA = "drizzle";
 const JOURNAL_TABLE = "__drizzle_migrations";
 const REVIEW_MARKER = "-- DHOIP-REVIEWED-MIGRATION";
@@ -27,7 +39,7 @@ const LEGACY_BASELINE_TAGS = new Set([
 
 const FORBIDDEN_SQL = [
   [/\b(create|alter|drop)\s+(role|user)\b/i, "role/user DDL"],
-  [/\bset\s+(role|session\s+authorization)\b/i, "SET ROLE/session authorization"],
+  [/\bset\s+(?:(?:session|local)\s+)?(?:role|session\s+authorization)\b/i, "SET ROLE/session authorization"],
   [/\breset\s+role\b/i, "RESET ROLE"],
   [/\bdrop\s+database\b/i, "DROP DATABASE"],
   [/\balter\s+system\b/i, "ALTER SYSTEM"],
@@ -49,10 +61,6 @@ function redact(value) {
   return String(value ?? "")
     .replace(/postgres(?:ql)?:\/\/\S+/gi, "[redacted-connection-string]")
     .replace(/password=\S+/gi, "password=[redacted]");
-}
-
-function sha256(text) {
-  return createHash("sha256").update(text).digest("hex");
 }
 
 function stripSqlComments(sql) {
@@ -115,7 +123,7 @@ function loadCatalog(folder, approvalFile) {
       fail(`Journal migration file is missing: ${file}`);
     }
     const raw = fs.readFileSync(file, "utf8");
-    const hash = sha256(raw);
+    const hash = canonicalMigrationHash(raw);
     const approval = approvals.migrations[entry.tag];
     if (!approval || typeof approval !== "object") {
       fail(`Migration ${entry.tag} has no explicit approval entry.`);
@@ -123,6 +131,7 @@ function loadCatalog(folder, approvalFile) {
     if (approval.sha256 !== hash) {
       fail(`Migration ${entry.tag} checksum does not match the approval manifest.`);
     }
+    const journalAliases = normalizeJournalAliases(approval.journalSha256Aliases);
     const legacy = approval.legacyBaseline === true;
     if (legacy && !LEGACY_BASELINE_TAGS.has(entry.tag)) {
       fail(`Migration ${entry.tag} cannot claim legacy baseline approval.`);
@@ -140,7 +149,7 @@ function loadCatalog(folder, approvalFile) {
       }
     }
 
-    return { tag: entry.tag, when: entry.when, hash, legacy, raw };
+    return { tag: entry.tag, when: entry.when, hash, journalAliases, legacy, raw };
   });
 
   for (const tag of Object.keys(approvals.migrations)) {
@@ -157,6 +166,7 @@ function certificateOf(catalog) {
     tag: entry.tag,
     when: entry.when,
     sha256: entry.hash,
+    journalSha256Aliases: entry.journalAliases,
     legacyBaseline: entry.legacy,
   }));
 }
@@ -184,7 +194,9 @@ function assertIdentity(identity, expectedCurrent, expectedPid) {
     fail(`Unexpected database "${identity.database}".`);
   }
   if (identity.sessionUser !== MIGRATION_ROLE) {
-    fail(`session_user is ${identity.sessionUser}; expected ${MIGRATION_ROLE}.`);
+    fail(
+      `Migration connection must authenticate directly as ${MIGRATION_ROLE}; session_user is ${identity.sessionUser}. Authenticator, pooled, and application identities are not accepted.`,
+    );
   }
   if (identity.currentUser !== expectedCurrent) {
     fail(`current_user is ${identity.currentUser}; expected ${expectedCurrent}.`);
@@ -194,6 +206,68 @@ function assertIdentity(identity, expectedCurrent, expectedPid) {
   }
   if (expectedPid !== undefined && identity.backendPid !== expectedPid) {
     fail(`Physical backend changed: ${expectedPid} -> ${identity.backendPid}.`);
+  }
+}
+
+async function assertAdvisoryLockHeld(sql) {
+  const [lockState] = await sql`
+    select count(*)::int as count
+    from pg_locks
+    where locktype = 'advisory'
+      and pid = pg_backend_pid()
+      and granted
+      and ((classid::bigint << 32) | objid::bigint) = ${ADVISORY_LOCK_KEY}
+  `;
+  if (Number(lockState?.count ?? 0) !== 1) {
+    fail("Migration advisory lock is not held.");
+  }
+}
+
+async function assertSessionContinuity(sql, expectedBackendPid) {
+  const probeKey = randomInt(1, 2_147_483_647);
+  let locked = false;
+  try {
+    const [before] = await sql`
+      select pg_try_advisory_lock(${probeKey}) as locked,
+             pg_backend_pid() as backend_pid
+    `;
+    locked = Boolean(before?.locked);
+    if (!locked) {
+      fail("Could not acquire the migration session-continuity probe lock.");
+    }
+    await sql`select set_config('dhoip.migration_session_probe', 'stage18', false)`;
+    await sql.begin(async (tx) => {
+      await tx`select 1`;
+    });
+    const [after] = await sql`
+      select pg_backend_pid() as backend_pid,
+             current_setting('dhoip.migration_session_probe', true) as marker,
+             (
+               select count(*)::int
+               from pg_locks
+               where locktype = 'advisory'
+                 and pid = pg_backend_pid()
+                 and granted
+                 and ((classid::bigint << 32) | objid::bigint) = ${probeKey}
+             ) as lock_count
+    `;
+    if (
+      Number(before.backend_pid) !== expectedBackendPid ||
+      Number(after.backend_pid) !== expectedBackendPid ||
+      after.marker !== "stage18" ||
+      Number(after.lock_count) !== 1
+    ) {
+      fail(
+        "Migration connection lost its backend, session setting, or advisory lock across a transaction. Use a direct PostgreSQL or session-mode connection; transaction-mode pooling is not accepted.",
+      );
+    }
+  } finally {
+    if (locked) {
+      await sql`select pg_advisory_unlock(${probeKey})`.catch(() => {});
+    }
+    await sql`select set_config('dhoip.migration_session_probe', '', false)`.catch(
+      () => {},
+    );
   }
 }
 
@@ -217,24 +291,21 @@ async function rolePreflight(sql, backendPid) {
   }
 
   const memberships = await sql`
-    select granted.rolname as granted_role, m.admin_option, m.inherit_option, m.set_option
+    select member.rolname as member, granted.rolname as granted_role,
+           grantor.rolname as grantor, m.admin_option, m.inherit_option,
+           m.set_option
     from pg_auth_members m
     join pg_roles member on member.oid = m.member
     join pg_roles granted on granted.oid = m.roleid
+    join pg_roles grantor on grantor.oid = m.grantor
     where member.rolname = ${MIGRATION_ROLE}
   `;
   if (memberships.length !== 1) {
     fail(`Expected exactly one ${MIGRATION_ROLE} membership; found ${memberships.length}.`);
   }
-  const membership = memberships[0];
-  if (
-    membership.granted_role !== OWNER_ROLE ||
-    membership.admin_option ||
-    membership.inherit_option ||
-    !membership.set_option
-  ) {
+  if (!isApprovedAppOwnerMembership(memberships[0])) {
     fail(
-      `Migration membership must be ${OWNER_ROLE} with admin=false, inherit=false, set=true.`,
+      `Migration membership must be ${OWNER_ROLE} with admin=false, inherit=false, set=true and an approved grantor.`,
     );
   }
 
@@ -246,6 +317,7 @@ async function rolePreflight(sql, backendPid) {
   if (!owner) fail(`${OWNER_ROLE} is missing.`);
   if (
     owner.rolcanlogin ||
+    owner.rolinherit ||
     owner.rolbypassrls ||
     owner.rolsuper ||
     owner.rolcreatedb ||
@@ -254,7 +326,137 @@ async function rolePreflight(sql, backendPid) {
   ) {
     fail(`${OWNER_ROLE} has unexpected role attributes.`);
   }
+
+  const ownerMembers = await sql`
+    select member.rolname as member, granted.rolname as granted_role,
+           grantor.rolname as grantor, m.admin_option, m.inherit_option,
+           m.set_option
+    from pg_auth_members m
+    join pg_roles member on member.oid = m.member
+    join pg_roles granted on granted.oid = m.roleid
+    join pg_roles grantor on grantor.oid = m.grantor
+    where granted.rolname = ${OWNER_ROLE}
+    order by member.rolname, grantor.rolname
+  `;
+
+  const incomingMigratorMembers = await sql`
+    select member.rolname as member, granted.rolname as granted_role,
+           grantor.rolname as grantor, m.admin_option, m.inherit_option,
+           m.set_option
+    from pg_auth_members m
+    join pg_roles member on member.oid = m.member
+    join pg_roles granted on granted.oid = m.roleid
+    join pg_roles grantor on grantor.oid = m.grantor
+    where granted.rolname = ${MIGRATION_ROLE}
+    order by member.rolname, grantor.rolname
+  `;
+
+  const ownerUpwardMemberships = await sql`
+    select granted.rolname as granted_role
+    from pg_auth_members m
+    join pg_roles granted on granted.oid = m.roleid
+    join pg_roles member on member.oid = m.member
+    where member.rolname = ${OWNER_ROLE}
+    order by granted.rolname
+  `;
+
+  let graph;
+  try {
+    graph = validateOwnerGraph({
+      ownerMembers,
+      incomingMigratorMembers,
+      ownerUpwardMemberships,
+    });
+  } catch (error) {
+    if (error?.name === "OwnerGraphError") {
+      fail(error.message);
+    }
+    throw error;
+  }
+
+  const [effective] = await sql`
+    select pg_has_role(${MIGRATION_ROLE}, ${OWNER_ROLE}, 'set') as can_set,
+           pg_has_role(${MIGRATION_ROLE}, ${OWNER_ROLE}, 'usage') as can_use
+  `;
+  if (!effective?.can_set || effective.can_use) {
+    fail(
+      `${MIGRATION_ROLE} must be able to SET ROLE ${OWNER_ROLE} without inheriting its privileges.`,
+    );
+  }
+
+  const [platform] = await sql`
+    select rolsuper from pg_roles where rolname = ${PLATFORM_ADMIN_ROLE}
+  `;
+  if (platform && !platform.rolsuper) {
+    const [platformEffective] = await sql`
+      select pg_has_role(${PLATFORM_ADMIN_ROLE}, ${OWNER_ROLE}, 'set') as can_set,
+             pg_has_role(${PLATFORM_ADMIN_ROLE}, ${OWNER_ROLE}, 'usage') as can_use
+    `;
+    if (platformEffective?.can_set || platformEffective?.can_use) {
+      fail(
+        `${PLATFORM_ADMIN_ROLE} must not inherit or SET ROLE ${OWNER_ROLE}; the bootstrap membership must remain ADMIN-only.`,
+      );
+    }
+  }
+
   assertIdentity(await identityOf(sql), MIGRATION_ROLE, backendPid);
+  return graph;
+}
+
+async function provisioningRolePreflight(sql) {
+  const roles = await sql`
+    select rolname, rolcanlogin, rolinherit, rolbypassrls, rolsuper,
+           rolcreatedb, rolcreaterole, rolreplication
+    from pg_roles
+    where rolname in ('dhoip_provisioning_issuer', 'dhoip_provisioner')
+    order by rolname
+  `;
+  const memberships = await sql`
+    select member.rolname as member, granted.rolname as granted_role,
+           grantor.rolname as grantor, m.admin_option, m.inherit_option,
+           m.set_option
+    from pg_auth_members m
+    join pg_roles member on member.oid = m.member
+    join pg_roles granted on granted.oid = m.roleid
+    join pg_roles grantor on grantor.oid = m.grantor
+    where member.rolname in ('dhoip_provisioning_issuer', 'dhoip_provisioner')
+       or granted.rolname in ('dhoip_provisioning_issuer', 'dhoip_provisioner')
+    order by granted.rolname, member.rolname, grantor.rolname
+  `;
+  if (roles.length !== 2) {
+    fail("Both provisioning roles must exist before migration 0005.");
+  }
+  for (const role of roles) {
+    if (
+      !role.rolcanlogin ||
+      role.rolinherit ||
+      role.rolbypassrls ||
+      role.rolsuper ||
+      role.rolcreatedb ||
+      role.rolcreaterole ||
+      role.rolreplication
+    ) {
+      fail(`${role.rolname} has unexpected role attributes.`);
+    }
+    if (memberships.some((row) => row.member === role.rolname)) {
+      fail(`${role.rolname} must not have outgoing memberships.`);
+    }
+    const incoming = memberships.filter(
+      (row) => row.granted_role === role.rolname,
+    );
+    const exact = incoming.filter((row) =>
+      isExactPlatformBootstrapMembership(row, role.rolname),
+    );
+    if (incoming.length !== exact.length || exact.length > 1) {
+      fail(`${role.rolname} has unexpected incoming memberships.`);
+    }
+  }
+}
+
+function ownerGraphLabel(graph) {
+  return graph?.platformOwner || graph?.platformMigrator
+    ? "application_plus_exact_supabase_bootstrap"
+    : "application_only";
 }
 
 async function withOwnerRead(sql, operation) {
@@ -283,6 +485,128 @@ async function tableInventory(sql) {
   const names = rows.map((row) => row.relname);
   const classified = classifyDhoipTableNames(names);
   return { names, ...classified };
+}
+
+async function verifySecurityCatalogState(sql) {
+  await provisioningRolePreflight(sql);
+
+  const badTables = await sql`
+    select c.relname, c.relrowsecurity, c.relforcerowsecurity
+    from pg_class c
+    join pg_namespace n on n.oid = c.relnamespace
+    where n.nspname = 'dhoip'
+      and c.relkind in ('r', 'p')
+      and c.relname <> 'hospital_id_sequences'
+      and (not c.relrowsecurity or not c.relforcerowsecurity)
+    order by c.relname
+  `;
+  if (badTables.length > 0) {
+    fail(
+      `RLS/FORCE RLS is missing on: ${badTables
+        .map((row) => row.relname)
+        .join(", ")}.`,
+    );
+  }
+
+  const [trigger] = await sql`
+    select count(*)::int as count
+    from pg_trigger t
+    join pg_class c on c.oid = t.tgrelid
+    join pg_namespace n on n.oid = c.relnamespace
+    where n.nspname = 'dhoip'
+      and c.relname = 'role_permissions'
+      and t.tgname = 'role_permissions_system_admin_separation'
+      and t.tgenabled = 'O'
+      and not t.tgisinternal
+  `;
+  if (Number(trigger?.count ?? 0) !== 1) {
+    fail("The system-admin permission-separation trigger is missing.");
+  }
+
+  const [policies] = await sql`
+    with expected(relname, polname) as (
+      values
+        ('patients', 'patients_require_active_department'),
+        ('patient_audit_events', 'patient_audit_events_require_active_department'),
+        ('patient_submission_idempotency', 'patient_submission_idempotency_require_active_department'),
+        ('encounters', 'encounters_require_active_department'),
+        ('consultations', 'consultations_require_active_department'),
+        ('consultation_addenda', 'consultation_addenda_require_active_department'),
+        ('clinical_audit_events', 'clinical_audit_events_require_active_department')
+    )
+    select count(*)::int as count
+    from expected e
+    join pg_class c on c.relname = e.relname
+    join pg_namespace n on n.oid = c.relnamespace and n.nspname = 'dhoip'
+    join pg_policy p on p.polrelid = c.oid and p.polname = e.polname
+    where not p.polpermissive
+      and p.polroles = ARRAY[(select oid from pg_roles where rolname = 'authenticated')]
+  `;
+  if (Number(policies?.count ?? 0) !== 7) {
+    fail("Expected seven restrictive authenticated active-department policies on their tables.");
+  }
+
+  const [functionSecurity] = await sql`
+    select count(*)::int as count
+    from pg_proc p
+    join pg_namespace n on n.oid = p.pronamespace
+    where n.nspname = 'dhoip'
+      and p.proname in (
+        'issue_system_admin_receipt',
+        'provision_system_admin',
+        'void_system_admin_receipt',
+        'provisioning_receipt_status',
+        'staff_write',
+        'hmac_sha256',
+        'pgp_encrypt',
+        'pgp_decrypt',
+        'ensure_signing_key',
+        'verify_signed_payload',
+        'employee_has_permission',
+        'is_protected_employee',
+        'employee_has_active_system_admin',
+        'append_provisioning_audit',
+        'expire_matching_receipts'
+      )
+      and (
+        not p.prosecdef
+        or p.proconfig is null
+        or not (p.proconfig @> ARRAY['search_path=pg_catalog, dhoip, pg_temp'])
+      )
+  `;
+  if (Number(functionSecurity?.count ?? 0) !== 0) {
+    fail("A required provisioning/staff-write function lacks SECURITY DEFINER or pinned search_path.");
+  }
+
+  const [privileges] = await sql`
+    select
+      has_table_privilege('authenticated', 'dhoip.employees', 'INSERT') as authenticated_employee_insert,
+      has_table_privilege('authenticated', 'dhoip.employees', 'UPDATE') as authenticated_employee_update,
+      has_table_privilege('authenticated', 'dhoip.employee_roles', 'INSERT') as authenticated_role_insert,
+      has_table_privilege('authenticated', 'dhoip.employee_roles', 'UPDATE') as authenticated_role_update,
+      has_table_privilege('authenticated', 'dhoip.employee_departments', 'INSERT') as authenticated_department_insert,
+      has_table_privilege('authenticated', 'dhoip.employee_departments', 'UPDATE') as authenticated_department_update,
+      has_table_privilege('authenticated', 'dhoip.employee_audit_events', 'INSERT') as authenticated_audit_insert,
+      has_table_privilege('dhoip_provisioning_issuer', 'dhoip.system_admin_provisioning_receipts', 'SELECT') as issuer_receipt_select,
+      has_table_privilege('dhoip_provisioning_issuer', 'dhoip.provisioning_audit_events', 'SELECT') as issuer_audit_select,
+      has_table_privilege('dhoip_provisioner', 'dhoip.system_admin_provisioning_receipts', 'SELECT') as provisioner_receipt_select,
+      has_table_privilege('dhoip_provisioner', 'dhoip.provisioning_audit_events', 'SELECT') as provisioner_audit_select
+  `;
+  if (
+    privileges.authenticated_employee_insert ||
+    privileges.authenticated_employee_update ||
+    privileges.authenticated_role_insert ||
+    privileges.authenticated_role_update ||
+    privileges.authenticated_department_insert ||
+    privileges.authenticated_department_update ||
+    privileges.authenticated_audit_insert ||
+    privileges.issuer_receipt_select ||
+    privileges.issuer_audit_select ||
+    privileges.provisioner_receipt_select ||
+    privileges.provisioner_audit_select
+  ) {
+    fail("A protected table privilege is broader than the approved security matrix.");
+  }
 }
 
 async function verifyLegacyTables(sql, expectedLegacy) {
@@ -330,7 +654,7 @@ function verifyJournalPrefix(rows, catalog) {
   for (let index = 0; index < rows.length; index += 1) {
     const row = rows[index];
     const expected = catalog[index];
-    if (row.hash !== expected.hash) {
+    if (!journalHashAccepted(expected.hash, expected.journalAliases, row.hash)) {
       fail(`Migration journal checksum mismatch at ${expected.tag}.`);
     }
     if (Number(row.created_at) !== expected.when) {
@@ -340,6 +664,12 @@ function verifyJournalPrefix(rows, catalog) {
 }
 
 async function verifyFinalState(sql, catalog, expectedLegacy) {
+  const requireFunctionMatrix = catalog.some(
+    (entry) =>
+      entry.tag.startsWith("0005_") ||
+      entry.tag.startsWith("0006_") ||
+      entry.tag.startsWith("0007_"),
+  );
   const journal = await journalState(sql);
   if (!journal.exists) fail("Migration journal is missing after apply.");
   verifyJournalPrefix(journal.rows, catalog);
@@ -381,6 +711,9 @@ async function verifyFinalState(sql, catalog, expectedLegacy) {
     fail("Unexpected non-owner functions exist after migration.");
   }
 
+  const functionAcl = await auditFunctionAcl(sql, { requireFunctionMatrix });
+  if (!functionAcl.ok) fail(functionAcl.failures.join(" "));
+
   const [badTypes] = await sql`
     select count(*)::int as count
     from pg_type t join pg_namespace n on n.oid = t.typnamespace
@@ -396,6 +729,9 @@ async function verifyFinalState(sql, catalog, expectedLegacy) {
     fail("No application tables exist after migration.");
   }
   await verifyLegacyTables(sql, expectedLegacy);
+  if (requireFunctionMatrix) {
+    await verifySecurityCatalogState(sql);
+  }
   return {
     tables: inventory.application.length,
     legacy: inventory.legacy.length,
@@ -410,8 +746,31 @@ function migrationStatements(raw) {
     .filter((statement) => statement.trim().length > 0);
 }
 
-async function applyPending(sql, pending) {
-  await sql.begin(async (tx) => {
+function timeoutValue(name, fallback) {
+  const value = process.env[name] ?? fallback;
+  if (!/^[1-9][0-9]*(ms|s|min)$/.test(value)) {
+    fail(`${name} must be a positive PostgreSQL timeout such as 10s or 300s.`);
+  }
+  return value;
+}
+
+function lockDeadlineMs() {
+  const value = Number(process.env.MIGRATION_LOCK_DEADLINE_MS ?? "30000");
+  if (!Number.isSafeInteger(value) || value <= 0) {
+    fail("MIGRATION_LOCK_DEADLINE_MS must be a positive integer.");
+  }
+  return value;
+}
+
+async function applyPending(
+  sql,
+  pending,
+  expectedJournalRows,
+  { catalog, expectedLegacy, backendPid },
+) {
+  return await sql.begin(async (tx) => {
+    await tx`select set_config('lock_timeout', ${timeoutValue("MIGRATION_LOCK_TIMEOUT", "10s")}, true)`;
+    await tx`select set_config('statement_timeout', ${timeoutValue("MIGRATION_STATEMENT_TIMEOUT", "300s")}, true)`;
     await tx.unsafe(`
       create table if not exists "drizzle"."__drizzle_migrations" (
         id serial primary key,
@@ -419,6 +778,24 @@ async function applyPending(sql, pending) {
         created_at bigint
       )
     `);
+    await tx.unsafe('lock table "drizzle"."__drizzle_migrations" in exclusive mode');
+    const journal = await tx`
+      select id, hash, created_at
+      from "drizzle"."__drizzle_migrations"
+      order by id
+    `;
+    if (journal.length !== expectedJournalRows.length) {
+      fail("Migration journal changed after the locked snapshot.");
+    }
+    for (let index = 0; index < expectedJournalRows.length; index += 1) {
+      if (
+        journal[index].hash !== expectedJournalRows[index].hash ||
+        Number(journal[index].created_at) !==
+          Number(expectedJournalRows[index].created_at)
+      ) {
+        fail("Migration journal changed after the locked snapshot.");
+      }
+    }
 
     for (const migration of pending) {
       for (const statement of migrationStatements(migration.raw)) {
@@ -429,6 +806,10 @@ async function applyPending(sql, pending) {
         values (${migration.hash}, ${migration.when})
       `;
     }
+
+    await assertIdentity(await identityOf(tx), OWNER_ROLE, backendPid);
+    await assertAdvisoryLockHeld(tx);
+    return await verifyFinalState(tx, catalog, expectedLegacy);
   });
 }
 async function withPinnedConnection(url, operation) {
@@ -436,8 +817,8 @@ async function withPinnedConnection(url, operation) {
     max: 1,
     prepare: false,
     connect_timeout: 10,
-    idle_timeout: 20,
-    max_lifetime: 300,
+    idle_timeout: null,
+    max_lifetime: null,
   });
   let reserved;
   try {
@@ -488,64 +869,115 @@ async function run() {
 
   const url = process.env.MIGRATION_DATABASE_URL;
   if (!url) {
-    fail("MIGRATION_DATABASE_URL is required; DATABASE_URL is not used.");
+    fail("MIGRATION_DATABASE_URL is required; application, pooler, and alternative database URLs are not migration fallbacks.");
   }
   if (process.env.DATABASE_URL && url === process.env.DATABASE_URL) {
     fail("MIGRATION_DATABASE_URL must differ from DATABASE_URL.");
+  }
+  try {
+    assertSecureMigrationDatabaseUrl(url, "MIGRATION_DATABASE_URL");
+  } catch (error) {
+    fail(error.message);
+  }
+  if (!process.env.MIGRATION_EXPECTED_DATABASE) {
+    fail("MIGRATION_EXPECTED_DATABASE is required for connected status and apply operations.");
   }
 
   await withPinnedConnection(url, async (sql) => {
     const initial = await identityOf(sql);
     assertIdentity(initial, MIGRATION_ROLE);
     const backendPid = initial.backendPid;
-    await rolePreflight(sql, backendPid);
+    let graph = await rolePreflight(sql, backendPid);
+    await assertSessionContinuity(sql, backendPid);
 
-    const snapshot = await withOwnerRead(sql, async () => ({
-      before: await journalState(sql),
-      dhoip: await schemaOwner(sql, "dhoip"),
-      drizzleSchema: await schemaOwner(sql, "drizzle"),
-      tablesBefore: await tableInventory(sql),
-    }));
-    const { before, dhoip, drizzleSchema, tablesBefore } = snapshot;
-    verifyJournalPrefix(before.rows, catalog);
-
-    if (!before.exists) {
-      try {
-        assertNoApplicationTablesBeforeJournal(tablesBefore.names);
-      } catch (error) {
-        fail(error.message);
-      }
-    }
-
-    const pending = catalog.slice(before.rows.length);
-    if (mode === "--status") {
-      process.stdout.write(
-        `database=${initial.database}; applied=${before.rows.length}; pending=${pending.length}; application_tables=${tablesBefore.application.length}; legacy_tables=${tablesBefore.legacy.length}\n`,
-      );
-      for (const item of pending) {
-        process.stdout.write(`pending ${item.tag}\n`);
-      }
-      return;
-    }
-    if (pending.length === 0 && before.exists) {
-      const finalState = await withOwnerRead(sql, () => verifyFinalState(sql, catalog, tablesBefore.legacy));
-      process.stdout.write(
-        `migration ok; database=${initial.database}; applied=${finalState.journalRows}; pending=0; application_tables=${finalState.tables}; legacy_tables=${finalState.legacy}\n`,
-      );
-      return;
-    }
     let roleSet = false;
     let locked = false;
+    let committed = false;
+    let preparationAttempted = false;
+    let applyAttempted = false;
     let failure = null;
     let result = null;
 
     try {
-      const [lock] = await sql`select pg_try_advisory_lock(${ADVISORY_LOCK_KEY}) as locked`;
-      if (!lock.locked) {
-        fail("Could not acquire the D-HOIP migration advisory lock.");
+      const deadlineMs = lockDeadlineMs();
+      const lockDeadline = Date.now() + deadlineMs;
+      while (!locked) {
+        const [row] =
+          await sql`select pg_try_advisory_lock(${ADVISORY_LOCK_KEY}) as locked`;
+        locked = Boolean(row?.locked);
+        if (!locked) {
+          if (Date.now() >= lockDeadline) {
+            fail(
+              `Could not acquire the D-HOIP migration advisory lock within ${deadlineMs} ms.`,
+            );
+          }
+          await new Promise((resolve) => setTimeout(resolve, 100));
+        }
       }
-      locked = true;
 
+      graph = await rolePreflight(sql, backendPid);
+      if (catalog.some((entry) => entry.tag.startsWith("0005_"))) {
+        await provisioningRolePreflight(sql);
+      }
+
+      const snapshot = await withOwnerRead(sql, async () => ({
+        before: await journalState(sql),
+        dhoip: await schemaOwner(sql, "dhoip"),
+        drizzleSchema: await schemaOwner(sql, "drizzle"),
+        tablesBefore: await tableInventory(sql),
+      }));
+      const { before, dhoip, drizzleSchema, tablesBefore } = snapshot;
+      verifyJournalPrefix(before.rows, catalog);
+
+      if (!before.exists) {
+        try {
+          assertNoApplicationTablesBeforeJournal(tablesBefore.names);
+        } catch (error) {
+          fail(error.message);
+        }
+      }
+
+      const pending = catalog.slice(before.rows.length);
+      if (pending.length === 0 && before.exists) {
+        try {
+          result = await withOwnerRead(sql, () =>
+            verifyFinalState(sql, catalog, tablesBefore.legacy),
+          );
+        } catch (error) {
+          if (mode === "--status") {
+            process.stdout.write(
+              `database=${initial.database}; applied=${before.rows.length}; pending=0; application_tables=${tablesBefore.application.length}; legacy_tables=${tablesBefore.legacy.length}; owner_graph=${ownerGraphLabel(graph)}; verified=false; reason=${redact(error.message)}\n`,
+            );
+            process.exitCode = 1;
+            return;
+          }
+          throw error;
+        }
+
+        if (mode === "--status") {
+          process.stdout.write(
+            `database=${initial.database}; applied=${before.rows.length}; pending=0; application_tables=${tablesBefore.application.length}; legacy_tables=${tablesBefore.legacy.length}; owner_graph=${ownerGraphLabel(graph)}; verified=true\n`,
+          );
+          return;
+        }
+
+        process.stdout.write(
+          `migration ok; database=${initial.database}; applied=${result.journalRows}; pending=0; application_tables=${result.tables}; legacy_tables=${result.legacy}; owner_graph=${ownerGraphLabel(graph)}; verified=true\n`,
+        );
+        return;
+      }
+
+      if (mode === "--status") {
+        process.stdout.write(
+          `database=${initial.database}; applied=${before.rows.length}; pending=${pending.length}; application_tables=${tablesBefore.application.length}; legacy_tables=${tablesBefore.legacy.length}; owner_graph=${ownerGraphLabel(graph)}; verified=pending\n`,
+        );
+        for (const item of pending) {
+          process.stdout.write(`pending ${item.tag}\n`);
+        }
+        return;
+      }
+
+      preparationAttempted = true;
       await sql.unsafe(`set role ${OWNER_ROLE}`);
       roleSet = true;
       assertIdentity(await identityOf(sql), OWNER_ROLE, backendPid);
@@ -582,31 +1014,44 @@ async function run() {
         fail("Both schemas must exist and be owned by dhoip_owner before migration.");
       }
 
-      await applyPending(sql, pending);
+      applyAttempted = true;
+      result = await applyPending(sql, pending, before.rows, {
+        catalog,
+        expectedLegacy: tablesBefore.legacy,
+        backendPid,
+      });
+      committed = true;
 
       assertIdentity(await identityOf(sql), OWNER_ROLE, backendPid);
-      const [lockState] = await sql`
-        select count(*)::int as count
-        from pg_locks
-        where locktype = 'advisory'
-          and pid = pg_backend_pid()
-          and granted
-          and ((classid::bigint << 32) | objid::bigint) = ${ADVISORY_LOCK_KEY}
-      `;
-      if (Number(lockState?.count ?? 0) !== 1) {
-        fail("Migration advisory lock is not held after apply.");
-      }
-      result = await verifyFinalState(sql, catalog, tablesBefore.legacy);
+      await assertAdvisoryLockHeld(sql);
+
+      await sql.unsafe("reset role");
+      assertIdentity(await identityOf(sql), MIGRATION_ROLE, backendPid);
+      roleSet = false;
+      graph = await rolePreflight(sql, backendPid);
     } catch (error) {
       failure = error;
       try {
         const afterFailure = await withOwnerRead(sql, () => journalState(sql));
+        const commitOutcomeUncertain =
+          applyAttempted &&
+          !committed &&
+          afterFailure.rows.length === catalog.length;
+        const phase = committed
+          ? "post-commit observational reconciliation failed after successful migration commit; operator reconciliation required"
+          : commitOutcomeUncertain
+            ? "migration may have committed but the COMMIT acknowledgement was not confirmed; verify the journal before retry"
+            : applyAttempted
+              ? "migration transaction failed before commit; rollback requested; verify the journal before retry"
+              : preparationAttempted
+                ? "migration preparation failed before the apply transaction; schemas may remain, but no journal was advanced"
+                : "existing migrated state failed verification; no migration was applied in this run";
         failure = new RunnerError(
-          `${redact(error.message)}; journal_rows_after_failure=${afterFailure.rows.length}`,
+          `${phase}; ${redact(error.message)}; journal_rows_after_failure=${afterFailure.rows.length}`,
         );
       } catch (journalError) {
         failure = new RunnerError(
-          `${redact(error.message)}; journal state could not be verified after failure: ${redact(journalError.message)}`,
+          `migration failure phase could not be fully classified; ${redact(error.message)}; journal state could not be verified after failure: ${redact(journalError.message)}`,
         );
       }
     } finally {
@@ -644,7 +1089,7 @@ async function run() {
 
     if (failure) throw failure;
     process.stdout.write(
-      `migration ok; database=${initial.database}; applied=${result.journalRows}; pending=0; application_tables=${result.tables}; legacy_tables=${result.legacy}\n`,
+      `migration ok; database=${initial.database}; applied=${result.journalRows}; pending=0; application_tables=${result.tables}; legacy_tables=${result.legacy}; owner_graph=${ownerGraphLabel(graph)}; verified=true\n`,
     );
   });
 }

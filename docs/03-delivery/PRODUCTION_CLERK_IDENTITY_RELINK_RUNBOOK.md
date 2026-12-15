@@ -23,9 +23,11 @@ Preserved without change:
 - role memberships, grants, and ownership;
 - the existing Supabase project and Vercel deployment.
 
-Never created:
+This relink never creates:
 
-- a second administrator employee;
+- a second administrator employee; that is the separate approved
+  `SECOND_PRODUCTION_ADMIN_PROVISIONING_RUNBOOK.md` operation. Do not use this
+  relink path for Admin B, and do not relink Admin A as part of that operation;
 - a fabricated employee audit actor;
 - a new authentication system, database, or runtime role.
 

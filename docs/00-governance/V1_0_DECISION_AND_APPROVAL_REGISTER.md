@@ -1,13 +1,15 @@
 # V1.0 Decision and Approval Register
 
-**Status:** PROPOSED and OPEN. Documentation only; no decision is approved by this document.
+**Status:** PARTIALLY APPROVED. DEC-013, DEC-006, and CR-015 are recorded as approved by the
+Hospital Owner / Manager on 24 November 2026 through WhatsApp. The approver's personal name and a
+signed copy remain missing as identified below. All other decisions remain PROPOSED or OPEN.
 **Prepared:** 2026-11-22.
-**Scope:** records unresolved V1.0 decisions, options, technical consequences, and the stage each
-decision blocks.
+**Scope:** records V1.0 decisions, options, technical consequences, approval status, and the stage
+each decision blocks.
 
-This register does not approve a hospital policy, role, department, access rule, audit model,
-hosting arrangement, product scope, or gate. Only authorized humans may approve, reject, waive, or
-accept risk.
+This register records approval status; it does not itself approve a hospital policy, role,
+department, access rule, audit model, hosting arrangement, product scope, or gate. Only authorized
+humans may approve, reject, waive, or accept risk.
 
 ## 1. Blocking-stage model
 
@@ -47,6 +49,50 @@ environment implementation and pilot/production approval.
 | DEC-016 Initial department list | - | - | - | - | Yes | Yes |
 
 `Conditional` means the decision blocks only if the related capability is included.
+
+### 2.1 Approval confirmation recorded from hospital approval relayed by the project owner
+
+**Approved decisions:** DEC-013, DEC-006, CR-015.
+**Approval source:** Hospital Management Decision & Approval Document, first approval; approved by
+the Hospital Owner / Manager on 24 November 2026 through WhatsApp; relayed by the project owner.
+**Status:** APPROVED — policy direction confirmed. Approval evidence remains incomplete only for the
+items listed below.
+**Gate effect:** None. This confirmation does not approve Gate 5 or any other gate.
+
+**Recorded approval metadata:**
+
+- Approver: Hospital Owner / Manager.
+- Personal name: NOT PROVIDED.
+- Approval date: 24 November 2026.
+- Channel: WhatsApp.
+- Signed copy: NOT AVAILABLE.
+- Status: APPROVED.
+- Expiry or review date: NOT PROVIDED.
+- Exact idle and absolute session timeout values: NOT PROVIDED.
+
+**Outstanding evidence gaps (must not be treated as complete):**
+
+- Approver personal name: NOT PROVIDED.
+- Signed hospital document or signature reference: NOT AVAILABLE.
+- Expiry or review date: NOT PROVIDED.
+- Exact idle and absolute session timeout values: NOT PROVIDED.
+
+**Approved operational direction recorded:**
+
+- Administration/HR owns employee lifecycle authorization.
+- An authorized System Administrator executes technical account creation and linking.
+- No public staff self-registration; no automatic first-user administrator bootstrap.
+- No shared accounts; employee identity and login identity remain separate.
+- Only active, correctly linked employees receive protected application access.
+- Minimum fixed roles and explicit permissions; deny-by-default.
+- Department membership does not automatically grant patient or encounter access.
+- System Administrator does not automatically receive clinical or patient-record access.
+- MFA for privileged roles first and all staff before production.
+- Sensitive actions require additional protection as specified by the approved policy.
+- Session controls must remain configurable and documented; specific timeout values are not
+  hospital-approved by this record.
+
+This confirmation does not approve any other decision in this register.
 
 ## 3. Decision detail
 
@@ -125,18 +171,26 @@ and a minimal create/view/close workflow in V1.0; full clinical workflow remains
 
 ### DEC-006 — Roles, permissions, scopes, and separation of duties
 
-**Status:** OPEN.
+**Status:** APPROVED — policy direction confirmed by the Hospital Owner / Manager on
+24 November 2026; personal name and signed copy missing.
 **Owner:** Director and Security.
 **Options:**
 
-- A. Minimal fixed roles for V1.0.
+- A. Minimal fixed roles for V1.0. (Recorded approved direction.)
 - B. Configurable role-based access control.
 - C. Hybrid role- and attribute-based access control.
 - D. Another approved model.
 
+**Recorded approval direction:** minimum fixed roles with explicit permission keys and
+deny-by-default authorization. Department membership is separate and does not automatically grant
+patient or encounter access. The System Administrator does not automatically receive clinical or
+patient-record access. Full configurable role administration remains conditional.
+
 **Technical consequence:** permission schema, administrative UI, scope checks, audit, and test
 matrix. Minimum enforcement is mandatory; full administration is conditional.
 **Blocks:** logical architecture, security/database design, implementation, pilot, production.
+**Approval evidence:** see §2.1. Approver is the Hospital Owner / Manager; approval date
+24 November 2026, channel WhatsApp. Personal name, signed copy, and review date are missing.
 
 ### CR-009 — Audit access, retention, immutability, and delegated grants
 
@@ -171,17 +225,28 @@ evidence. RLS must not be claimed as production-validated before the approved ev
 
 ### CR-015 — Authentication, MFA, session, and step-up
 
-**Status:** OPEN.
+**Status:** APPROVED — policy direction confirmed by the Hospital Owner / Manager on
+24 November 2026; configuration values, personal name, and signed copy missing.
 **Owner:** Director and Security.
 **Options:**
 
 - A. MFA for all staff.
 - B. MFA for privileged staff only.
-- C. Phased MFA.
+- C. Phased MFA. (Recorded approved direction: privileged roles first, all staff before
+  production.)
 - Session timeout and step-up duration options require approval.
+
+**Recorded approval direction:** phased MFA with privileged roles first and all staff before
+production. Sensitive actions require additional protection as specified by the approved policy.
+Exact idle and absolute session timeout values were not provided. Session controls must remain
+configurable with documented secure technical defaults; no specific timeout value is
+hospital-approved by this record.
 
 **Technical consequence:** Clerk configuration, session behavior, and sensitive-action controls.
 **Blocks:** security/database design, hosted environment, implementation, pilot, production.
+**Approval evidence:** see §2.1. Approver is the Hospital Owner / Manager; approval date
+24 November 2026, channel WhatsApp. Personal name, signed copy, review date, and exact timeout
+values are missing.
 
 ### CR-016 — Hosting, residency, privacy, and data protection
 
@@ -226,7 +291,8 @@ deactivation, deceased status, or merge.
 
 ### DEC-013 — Employee provisioning ownership
 
-**Status:** OPEN.
+**Status:** APPROVED — policy direction confirmed by the Hospital Owner / Manager on
+24 November 2026; personal name and signed copy missing.
 **Owner:** Director and Admin/HR.
 **Options:**
 
@@ -234,8 +300,16 @@ deactivation, deceased status, or merge.
 - B. System Administrator owns provisioning.
 - C. Joint request and approval.
 
+**Recorded approval direction:** Administration/HR owns employee lifecycle authorization. An
+authorized System Administrator executes technical account creation and linking. There is no public
+staff self-registration, no automatic first-user administrator bootstrap, and no shared account.
+Employee identity and login identity remain separate. Only active, correctly linked employees
+receive protected application access.
+
 **Technical consequence:** administrative authorization, audit, and onboarding workflow.
 **Blocks:** security/database design, implementation, pilot, production.
+**Approval evidence:** see §2.1. Approver is the Hospital Owner / Manager; approval date
+24 November 2026, channel WhatsApp. Personal name, signed copy, and review date are missing.
 
 ### DEC-014 — Audit retention and legal hold
 

@@ -1,0 +1,357 @@
+DHOIP-PRODUCTION-CUTOVER-EXECUTION-READINESS
+=============================================
+
+Authorization: INVESTIGATION AND PREPARATION ONLY
+Identity transition: NOT EXECUTED
+Database writes/DDL/GRANT/REVOKE/SET ROLE: NONE
+Clerk/Supabase/application/Git/deployment changes: NONE
+
+1. EXECUTIVE DECISION
+----------------------
+
+[INFERENCE] A supported execution route exists for the single identity update:
+the already-authorized local PostgreSQL connection as `postgres`.
+
+[VERIFIED] That connection has:
+- UPDATE on dhoip.employees
+- SELECT/INSERT on dhoip.employee_audit_events
+- BYPASSRLS
+- no CREATE on schema dhoip
+- membership in dhoip_owner with set_option=false and no USAGE
+- no verified ability to SET ROLE dhoip_owner
+
+[VERIFIED] The direct route can update only employees.clerk_user_id and
+employees.updated_at without changing roles, grants, RLS policies, membership,
+or employee assignments.
+
+[BLOCKER] The direct route cannot insert a truthful external-operator event into
+the existing employee audit table.
+
+[CONDITIONAL] The route is viable only if the owner accepts:
+- a direct `postgres` administrative update that bypasses RLS by privilege;
+- a separately retained external maintenance record that is not atomic with the
+  database transaction;
+- the loss of Development-identity mapping for this administrator on the
+  existing Vercel/Development application.
+
+Final decision: CONDITIONAL.
+
+If preserving the administrator's Development login on Vercel is mandatory, the
+decision becomes BLOCKED because the schema supports only one
+employees.clerk_user_id per employee.
+
+2. ACTUAL AVAILABLE EXECUTION ROUTES
+-------------------------------------
+
+### A. Approved Supabase maintenance/owner-capable context
+
+[VERIFIED] dhoip_owner is NOLOGIN.
+[VERIFIED] dhoip_migrator is NOLOGIN and disabled.
+[VERIFIED] postgres cannot establish dhoip_owner without changing membership
+options.
+[VERIFIED] Temporarily changing the membership would record postgres as grantor,
+not the original supabase_admin.
+[UNVERIFIED] No approved owner-capable maintenance credential/context is
+available to this investigation.
+
+Status: NOT AVAILABLE.
+
+### B. Parameterized PostgreSQL maintenance client using an already authorized
+connection
+
+[VERIFIED] The local authorized `postgres` connection is available through the
+existing local pgpass configuration.
+[VERIFIED] A Node/Postgres client is installed and can use parameter binding.
+[VERIFIED] postgres has UPDATE on employees.
+[VERIFIED] postgres has SELECT on the employee/role/permission/department
+relationships.
+[VERIFIED] postgres has BYPASSRLS.
+[UNVERIFIED] The exact operation has not been executed; no writes are allowed
+in this task.
+
+Status: AVAILABLE and is the proposed execution route.
+
+### C. Existing Supabase SQL Editor `postgres` connection without role change
+
+[VERIFIED] The prior investigation identified SQL Editor context as postgres.
+[VERIFIED] Direct SQL Editor access was not available to this agent.
+[VERIFIED] SQL Editor cannot accept secure bind parameters for the Production
+Clerk identity without a manual literal.
+[INFERENCE] A direct update could be run there, but parameter handling and
+operator provenance would be weaker.
+
+Status: NOT RECOMMENDED for secret-bearing execution.
+
+### D. Supabase MCP or other supported administrative integration
+
+[VERIFIED] A Supabase MCP entry exists in the ECC MCP catalog.
+[VERIFIED] The active OpenCode configuration has no Supabase MCP server.
+[VERIFIED] The Supabase CLI is installed but the target project is not linked
+and is not visible in the current authenticated CLI project list.
+[UNVERIFIED] No active Supabase management tool is available.
+
+Status: NOT AVAILABLE.
+
+3. DIRECT POSTGRES ROUTE — SECURITY AND AUDIT EVALUATION
+--------------------------------------------------------
+
+[VERIFIED] The route can avoid:
+- changing role membership;
+- changing the membership grantor;
+- creating roles or grants;
+- disabling or altering RLS policies;
+- changing employee roles, permissions, departments, status, number, or email;
+- creating another administrator;
+- inserting a fabricated employee audit actor.
+
+[VERIFIED] The route uses `postgres` BYPASSRLS. It does not disable RLS, but the
+update is not subject to the employee update RLS policy.
+[VERIFIED] The route cannot create the proposed maintenance audit table because
+postgres lacks CREATE on schema dhoip.
+[VERIFIED] The existing employee audit table cannot accurately represent an
+external maintenance operator:
+- actor_id is NOT NULL and must reference an employee;
+- no system/maintenance actor exists;
+- using the target administrator or another employee would be false attribution.
+[VERIFIED] Therefore the direct route cannot produce a database-atomic
+maintenance audit event.
+
+### External maintenance record
+
+[INFERENCE] An independently retained external record can provide provenance if
+it is:
+- created before execution as an intent record;
+- independently stored outside the application and repository;
+- protected from silent alteration;
+- time-stamped and linked to a real approval reference;
+- signed or retained by the project owner;
+- completed after commit with before/after hashes and actual database results.
+
+[INFERENCE] This is not atomic with the database transaction. A crash after
+commit but before the external record is completed could leave the database
+mapping changed without a completed external result record. The external record
+is compensating evidence, not a transactional audit guarantee.
+
+[RECOMMENDED] If the owner requires database-atomic audit, do not use the direct
+route; use an approved owner-capable maintenance mechanism plus a dedicated
+maintenance audit table.
+
+4. EXACT PREPARED TRANSACTION — NOT EXECUTED
+---------------------------------------------
+
+The transaction below is for the local parameterized maintenance client.
+It performs no DDL, no GRANT, no REVOKE, and no SET ROLE.
+
+```sql
+begin;
+set transaction isolation level serializable;
+
+select pg_advisory_xact_lock(748292);
+
+-- $1 = Production Clerk identity, supplied only by the client parameter binding.
+-- The old Development identity is read from the locked target row.
+
+select count(*) = 1
+from dhoip.employees
+where employee_number = 'DHC-ADMIN-0001'
+  and status = 'active';
+
+select id, clerk_user_id, employee_number, email, status,
+       session_invalid_before, sessions_revoked_at
+from dhoip.employees
+where employee_number = 'DHC-ADMIN-0001'
+  and status = 'active'
+for update;
+
+-- Assertions performed by the client:
+-- 1. Exactly one active target.
+-- 2. clerk_user_id is not $1.
+-- 3. No other employee has clerk_user_id = $1.
+-- 4. Active system_admin exists.
+-- 5. Effective permission set is the verified 17-permission set.
+-- 6. Department assignments match the verified baseline.
+
+update dhoip.employees
+set
+  clerk_user_id = $1,
+  updated_at = now()
+where employee_number = 'DHC-ADMIN-0001'
+  and status = 'active'
+  and clerk_user_id = $2; -- verified current Development identity, read from the locked row
+
+-- Client must verify exactly one affected row.
+-- Any other count aborts and rolls back.
+
+commit;
+```
+
+### Parameter handling
+
+[RECOMMENDED] Use the approved local Node/Postgres maintenance client with real
+bind parameters. Do not paste the Production Clerk identity into SQL, a report,
+a file, a command line, or application code.
+
+[RECOMMENDED] The client must read the Production identity from a secure local
+source, bind it as a parameter, and never print it. The old Development identity
+is read from the locked database row and is also never printed.
+
+[UNVERIFIED] No client run has been performed. This is preparation only.
+
+5. BEFORE/AFTER SECURITY SNAPSHOT
+----------------------------------
+
+[RECOMMENDED] The client should compute canonical before/after JSON and SHA-256
+hashes from actual database state.
+
+Fields:
+- employee id
+- employee number
+- email
+- status
+- clerk identity
+- session_invalid_before
+- sessions_revoked_at
+- active roles with role key and active flag
+- effective permissions derived through employee_roles -> roles(active) ->
+  role_permissions -> permissions
+- active department assignment IDs
+
+Excluded from protected comparison:
+- updated_at, because it is expected to change.
+
+Canonicalization:
+- fixed field order via JSONB construction;
+- sorted role, permission, and department arrays;
+- UTF-8;
+- pg_catalog.sha256(convert_to(json::text, 'UTF8'));
+- lowercase 64-character hex.
+
+[RECOMMENDED] Compare after-state minus clerk_user_id to before-state minus
+clerk_user_id. They must match exactly. Hash values and protected-field
+comparison go into the external maintenance record, not the database.
+
+6. AUDIT APPROACH
+------------------
+
+[RECOMMENDED] External maintenance record fields:
+- change reference: DHOIP-CLERK-PROD-RELINK-2026-12-05-001
+- approval reference
+- operation: employee.clerk_identity.relink
+- target employee number: DHC-ADMIN-0001
+- database session user: postgres
+- execution source: parameterized-maintenance-client
+- operator identity: owner/operator verified outside the database
+- before_state_hash
+- after_state_hash
+- protected_state_unchanged: true
+- result: succeeded/failed
+- timestamp
+- transaction outcome
+- SQL comment: DHOIP_CHANGE_REFERENCE: DHOIP-CLERK-PROD-RELINK-2026-12-05-001
+- evidence that no employee audit actor was fabricated
+
+[BLOCKER] The external record is not atomic with the database transaction. It
+must be stored independently and reconciled if execution or record completion is
+interrupted.
+
+[VERIFIED] No existing database table can record this external operator
+truthfully without schema or actor changes.
+
+7. ROLLBACK AND RECOVERY
+-------------------------
+
+[RECOMMENDED] Any failed assertion or update count aborts the transaction. The
+mapping and updated_at remain unchanged.
+
+[RECOMMENDED] If commit succeeds but post-commit verification fails:
+- do not automatically reverse the mapping;
+- stop and preserve the external record;
+- obtain separate approval before any corrective write.
+
+[RECOMMENDED] If the client crashes before commit, the transaction rolls back.
+[UNVERIFIED] The external record cannot guarantee atomic recovery. A crash
+between commit and external-record completion must be detected by comparing the
+database state with the approved external intent record.
+
+8. POST-COMMIT VERIFICATION
+----------------------------
+
+[RECOMMENDED] Read-only checks:
+- exactly one employee for DHC-ADMIN-0001;
+- active status;
+- Production identity maps to exactly one employee;
+- no other employee owns the Production identity;
+- Development identity no longer maps to the target;
+- role remains system_admin;
+- effective permissions remain exactly the same 17;
+- department assignments remain the same;
+- employee number, email, status unchanged;
+- before/after hashes and protected-state comparison recorded externally;
+- no second administrator created;
+- role membership/grantor unchanged;
+- RLS/FORCE RLS unchanged;
+- dhoip_app unchanged;
+- dhoip_migrator disabled.
+
+Do not print either Clerk identity.
+
+9. VERCEL / CUTOVER CONSEQUENCE
+--------------------------------
+
+[VERIFIED] The existing employee has a single clerk_user_id mapping.
+[VERIFIED] Vercel uses Clerk Development credentials.
+[VERIFIED] The new Hostinger app uses Clerk Production credentials.
+[VERIFIED] Updating the existing employee to the Production identity removes the
+Development-identity mapping from that employee.
+
+[INFERENCE] After the change:
+- the Production identity can authenticate against Hostinger and resolve to
+  DHC-ADMIN-0001;
+- the Development identity can no longer resolve to DHC-ADMIN-0001 on the
+  existing Vercel application;
+- other Development-linked employees are unaffected;
+- the Vercel application remains running but the administrator's Development
+  login loses that employee mapping.
+
+[BLOCKER] If preserving the administrator's Development access on Vercel is
+required, this single-column transition cannot satisfy both environments. A
+dual-identity mapping design would be required and is not present.
+
+10. REQUIRED APPROVALS
+-----------------------
+
+1. Accept direct `postgres` execution using BYPASSRLS.
+2. Accept the external maintenance record as non-atomic compensating evidence.
+3. Accept that the Development administrator mapping is replaced.
+4. Approve the exact Production Clerk identity via secure local input.
+5. Approve a real approval reference and operator identity.
+6. Approve the maintenance window and rollback owner.
+7. Approve cutover timing for Hostinger.
+8. If database-atomic audit or dual Vercel/Production admin access is required,
+   reject this route and use a separately approved owner-capable/audit design.
+
+11. FINAL DECISION
+------------------
+
+CONDITIONAL.
+
+A technically supported direct route exists: a parameterized local `postgres`
+transaction updating only the employee's Clerk mapping and timestamp. It avoids
+role changes, grant changes, and RLS changes, and preserves the existing
+employee and authorization assignments.
+
+It is not READY because:
+- the external maintenance record is not atomic;
+- the direct route uses BYPASSRLS;
+- the Development administrator mapping is replaced;
+- no database-atomic maintenance audit exists.
+
+It is BLOCKED if the owner requires either database-atomic external-operator
+audit or simultaneous Development and Production administrator access.
+
+12. CHANGE CONFIRMATION
+------------------------
+
+No database writes, identity transition, DDL, GRANT, REVOKE, SET ROLE, role
+change, Clerk change, Supabase change, application change, environment change,
+Git operation, or deployment was performed. Only this report was created.

@@ -1,4 +1,8 @@
-import { requireCurrentEmployee, requirePermission } from "@/server/auth/staff";
+import {
+  requireActiveDepartment,
+  requireCurrentEmployee,
+  requirePermission,
+} from "@/server/auth/staff";
 import { getDb } from "@/server/db/client";
 import {
   DrizzlePatientRepository,
@@ -16,16 +20,17 @@ export type PatientRegistryAccess = {
 };
 
 export async function getPatientRegistryAccess(
-  requiredPermission?: string,
+  requiredPermission: string,
 ): Promise<PatientRegistryAccess> {
   const employee = await requireCurrentEmployee();
-  if (requiredPermission) {
-    requirePermission(employee, requiredPermission);
-  }
+  requirePermission(employee, requiredPermission);
+  requireActiveDepartment(employee);
 
   const actor: PatientRegistryActor = {
     subject: employee.clerkUserId,
     label: employee.displayName,
+    employeeId: employee.id,
+    departmentIds: employee.departmentIds,
   };
 
   return {

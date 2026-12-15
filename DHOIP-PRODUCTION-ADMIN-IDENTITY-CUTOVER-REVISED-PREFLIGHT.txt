@@ -1,0 +1,709 @@
+DHOIP-PRODUCTION-ADMIN-IDENTITY-CUTOVER-REVISED-PREFLIGHT
+=========================================================
+
+Authorization: READ-ONLY PREPARATION
+Execution: NOT AUTHORIZED
+Identity change: NOT EXECUTED
+Database writes/DDL/GRANT/REVOKE/SET ROLE: NONE
+Clerk/Supabase/application/Git/deployment changes: NONE
+
+Review corrections applied:
+- Both permission queries now join dhoip.permissions.
+- Target uniqueness is asserted before the employee lock.
+- Success reporting occurs after the transaction callback returns.
+- The approved before-state hash remains unchanged.
+
+1. SCHEMA FINDINGS AND EXACT PERMISSION DERIVATION
+---------------------------------------------------
+
+[VERIFIED] Actual authorization relationships:
+- dhoip.employee_roles:
+  employee_id, role_id, assigned_at, revoked_at
+- dhoip.roles:
+  id, key, name, description, active
+- dhoip.role_permissions:
+  role_id, permission_key
+- dhoip.permissions:
+  key, description; no active flag exists
+- dhoip.employee_departments:
+  employee_id, department_id, assigned_at, revoked_at
+
+[VERIFIED] Application derivation in src/server/auth/staff.ts:
+- employee_roles joined to roles
+- employee_roles.revoked_at IS NULL
+- roles.active = true
+- role_permissions joined to permissions
+- effective permissions are the distinct permission keys from those active
+  roles.
+
+[VERIFIED] Exact effective-permission query:
+
+  select distinct rp.permission_key
+  from dhoip.employee_roles er
+  join dhoip.roles r
+    on r.id = er.role_id
+   and r.active = true
+  join dhoip.role_permissions rp
+    on rp.role_id = r.id
+  join dhoip.permissions p
+    on p.key = rp.permission_key
+  join dhoip.employees e
+    on e.id = er.employee_id
+  where e.employee_number = 'DHC-ADMIN-0001'
+    and er.revoked_at is null
+  order by rp.permission_key;
+
+[VERIFIED] There is no permissions.active column; do not invent one.
+[VERIFIED] The verified effective permission set contains exactly these 17 keys:
+consultation.amend
+department.admin.all
+department.create
+department.manage
+employee.manage
+encounter.create
+encounter.finalize
+encounter.read
+encounter.read.all
+patient.duplicate.override
+patient.duplicate.review
+patient.read
+patient.register
+patient.search
+patient.update
+role.manage
+system.admin
+[VERIFIED] Active department assignments are derived from
+dhoip.employee_departments where revoked_at IS NULL; the verified target set is
+empty.
+
+2. READ-ONLY PREFLIGHT RESULTS
+-------------------------------
+
+[VERIFIED] Target project/database identity matched the expected project. The
+connection string and credentials were not printed.
+[VERIFIED] current_database: postgres.
+[VERIFIED] current_user: postgres.
+[VERIFIED] session_user: postgres.
+[VERIFIED] PostgreSQL 17.12.
+[VERIFIED] Exactly one employee row for DHC-ADMIN-0001.
+[VERIFIED] Employee is active.
+[VERIFIED] Current Development Clerk mapping is present.
+[VERIFIED] Current mapping differs from the Production identity.
+[VERIFIED] Production mapping rows: 0.
+[VERIFIED] Production collision rows: 0.
+[VERIFIED] Active system_admin assignments: 1.
+[VERIFIED] Active role assignments: 1.
+[VERIFIED] Effective permission count: 17.
+[VERIFIED] Active department assignments: 0.
+[VERIFIED] employees.clerk_user_id unique index exists.
+[VERIFIED] employees has no relevant triggers.
+[VERIFIED] No maintenance audit table exists.
+[VERIFIED] No employee audit event was created or changed.
+[VERIFIED] The operation would update only clerk_user_id and updated_at.
+
+Full before-state SHA-256:
+
+9c7c06ef3c03f1306b54e71d4a45fc3a2fa395a55781547162064128c0f40a27
+
+This hash is the SQL canonical JSONB hash and is safe to retain. Raw employee ID,
+email, and Clerk identities are omitted.
+
+[VERIFIED] The before-state hash was recomputed with the required
+`JOIN dhoip.permissions p ON p.key = rp.permission_key` in the permission
+derivation. It remained unchanged:
+9c7c06ef3c03f1306b54e71d4a45fc3a2fa395a55781547162064128c0f40a27.
+
+[VERIFIED] The live target count is exactly one active row for
+DHC-ADMIN-0001. The implementation now asserts this count before any employee
+lock and aborts on zero or greater than one.
+
+[VERIFIED] Transaction success is reported only after `sql.begin()` returns.
+The callback assigns the result; the committed message is printed outside the
+callback.
+
+3. CORRECTED NODE.JS IMPLEMENTATION — NOT EXECUTED
+---------------------------------------------------
+
+The implementation below uses the existing Node/Postgres client and bound
+parameters. It does not contain Clerk identity values. The approved local
+maintenance harness must supply PG* connection variables from the existing
+pgpass configuration and must supply
+`DHOIP_PRODUCTION_CLERK_USER_ID` through a secure local mechanism.
+
+The implementation is not executed and is not saved as application source.
+
+```js
+import postgres from "postgres";
+import { isDeepStrictEqual } from "node:util";
+
+const CHANGE_REFERENCE = "DHOIP-CLERK-PROD-RELINK-2026-12-05-001";
+const TARGET_EMPLOYEE_NUMBER = "DHC-ADMIN-0001";
+
+const EXPECTED_PERMISSIONS = [
+  "consultation.amend",
+  "department.admin.all",
+  "department.create",
+  "department.manage",
+  "employee.manage",
+  "encounter.create",
+  "encounter.finalize",
+  "encounter.read",
+  "encounter.read.all",
+  "patient.duplicate.override",
+  "patient.duplicate.review",
+  "patient.read",
+  "patient.register",
+  "patient.search",
+  "patient.update",
+  "role.manage",
+  "system.admin",
+];
+
+function fail(message) {
+  throw new Error(message);
+}
+
+function assert(condition, message) {
+  if (!condition) fail(message);
+}
+
+function protectedState(state) {
+  const copy = { ...state };
+  delete copy.clerk_user_id;
+  return copy;
+}
+
+async function readCanonicalState(tx, mapping) {
+  const [row] = await tx`
+    with target as (
+      select id, employee_number, email, status,
+             session_invalid_before, sessions_revoked_at
+      from dhoip.employees
+      where employee_number = ${TARGET_EMPLOYEE_NUMBER}
+        and status = 'active'
+    ),
+    roles as (
+      select r.key, r.active
+      from dhoip.employee_roles er
+      join dhoip.roles r on r.id = er.role_id
+      join target t on t.id = er.employee_id
+      where er.revoked_at is null
+    ),
+    permissions as (
+      select distinct rp.permission_key
+      from dhoip.employee_roles er
+      join dhoip.roles r
+        on r.id = er.role_id
+       and r.active = true
+      join dhoip.role_permissions rp
+        on rp.role_id = r.id
+      join dhoip.permissions p
+        on p.key = rp.permission_key
+      join target t on t.id = er.employee_id
+      where er.revoked_at is null
+    ),
+    departments as (
+      select ed.department_id::text as department_id
+      from dhoip.employee_departments ed
+      join target t on t.id = ed.employee_id
+      where ed.revoked_at is null
+    ),
+    canonical as (
+      select jsonb_build_object(
+        'v', 1,
+        'employee_id', (select id::text from target),
+        'employee_number', (select employee_number from target),
+        'email', (select email from target),
+        'status', (select status from target),
+        'clerk_user_id', ${mapping},
+        'session_invalid_before', (select session_invalid_before from target),
+        'sessions_revoked_at', (select sessions_revoked_at from target),
+        'roles', coalesce((
+          select jsonb_agg(
+            jsonb_build_object('key', key, 'active', active)
+            order by key
+          )
+          from roles
+        ), '[]'::jsonb),
+        'permissions', coalesce((
+          select jsonb_agg(permission_key order by permission_key)
+          from permissions
+        ), '[]'::jsonb),
+        'departments', coalesce((
+          select jsonb_agg(department_id order by department_id)
+          from departments
+        ), '[]'::jsonb)
+      ) as state
+    )
+    select
+      state,
+      encode(
+        pg_catalog.sha256(convert_to(state::text, 'UTF8')),
+        'hex'
+      ) as hash
+    from canonical;
+  `;
+
+  assert(row, "Canonical state query returned no row.");
+  return row;
+}
+
+async function deriveAuthorization(tx) {
+  const [employee] = await tx`
+    select id, employee_number, email, status, clerk_user_id,
+           session_invalid_before, sessions_revoked_at
+    from dhoip.employees
+    where employee_number = ${TARGET_EMPLOYEE_NUMBER}
+      and status = 'active'
+    for update;
+  `;
+
+  assert(employee, "Target employee is missing or inactive.");
+
+  const roleRows = await tx`
+    select r.key, r.active
+    from dhoip.employee_roles er
+    join dhoip.roles r on r.id = er.role_id
+    where er.employee_id = ${employee.id}
+      and er.revoked_at is null
+    order by r.key;
+  `;
+
+  const permissionRows = await tx`
+    select distinct rp.permission_key
+    from dhoip.employee_roles er
+    join dhoip.roles r
+      on r.id = er.role_id
+     and r.active = true
+    join dhoip.role_permissions rp
+      on rp.role_id = r.id
+    join dhoip.permissions p
+      on p.key = rp.permission_key
+    where er.employee_id = ${employee.id}
+      and er.revoked_at is null
+    order by rp.permission_key;
+  `;
+
+  const departmentRows = await tx`
+    select ed.department_id::text as department_id
+    from dhoip.employee_departments ed
+    where ed.employee_id = ${employee.id}
+      and ed.revoked_at is null
+    order by ed.department_id;
+  `;
+
+  const effectivePermissions = permissionRows.map((row) => row.permission_key);
+  const departmentIds = departmentRows.map((row) => row.department_id);
+
+  return {
+    employee,
+    roles: roleRows,
+    effectivePermissions,
+    departmentIds,
+  };
+}
+
+async function run() {
+  const productionClerkId = process.env.DHOIP_PRODUCTION_CLERK_USER_ID;
+  assert(
+    productionClerkId && /^user_[A-Za-z0-9_-]{1,128}$/.test(productionClerkId),
+    "Production Clerk identity is unavailable or invalid.",
+  );
+
+  const sql = postgres({
+    host: process.env.PGHOST,
+    port: Number(process.env.PGPORT || 5432),
+    database: process.env.PGDATABASE,
+    username: process.env.PGUSER,
+    password: process.env.PGPASSWORD,
+    ssl: "require",
+    max: 1,
+    prepare: false,
+    connect_timeout: 10,
+  });
+
+  let committedResult;
+
+  try {
+    await sql.begin(async (tx) => {
+      await tx.unsafe("set transaction isolation level serializable");
+
+      // Lock assignment tables that this connection can lock. Do not claim
+      // that this locks role definitions or permission definitions.
+      await tx.unsafe(`
+        lock table
+          dhoip.employee_roles,
+          dhoip.employee_departments
+        in share row exclusive mode
+      `);
+
+      await tx.unsafe("select pg_advisory_xact_lock(748293)");
+
+      const [targetCount] = await tx`
+        select count(*)::int as count
+        from dhoip.employees
+        where employee_number = ${TARGET_EMPLOYEE_NUMBER}
+          and status = 'active';
+      `;
+      assert(
+        targetCount.count === 1,
+        "Expected exactly one active target employee; aborting.",
+      );
+
+      const auth = await deriveAuthorization(tx);
+      const oldClerkId = auth.employee.clerk_user_id;
+
+      assert(
+        auth.employee.employee_number === TARGET_EMPLOYEE_NUMBER,
+        "Unexpected employee number.",
+      );
+      assert(auth.employee.status === "active", "Employee is not active.");
+      assert(
+        oldClerkId && oldClerkId !== productionClerkId,
+        "Existing mapping is missing or already matches Production.",
+      );
+
+      assert(
+        auth.roles.some(
+          (role) => role.key === "system_admin" && role.active === true,
+        ),
+        "Expected active system_admin role is missing.",
+      );
+
+      assert(
+        isDeepStrictEqual(
+          auth.effectivePermissions,
+          EXPECTED_PERMISSIONS,
+        ),
+        "Effective permission set differs from the verified baseline.",
+      );
+
+      assert(
+        isDeepStrictEqual(auth.departmentIds, []),
+        "Department assignments differ from the verified baseline.",
+      );
+
+      const [collision] = await tx`
+        select count(*)::int as count
+        from dhoip.employees
+        where clerk_user_id = ${productionClerkId}
+          and id <> ${auth.employee.id};
+      `;
+      assert(collision.count === 0, "Production identity is already mapped.");
+
+      const before = await readCanonicalState(tx, oldClerkId);
+      assert(
+        before.hash ===
+          "9c7c06ef3c03f1306b54e71d4a45fc3a2fa395a55781547162064128c0f40a27",
+        "Before-state hash differs from the approved preflight baseline.",
+      );
+
+      const updated = await tx`
+        update dhoip.employees
+        set
+          clerk_user_id = ${productionClerkId},
+          updated_at = now()
+        where id = ${auth.employee.id}
+          and clerk_user_id = ${oldClerkId}
+        returning id;
+      `;
+
+      assert(updated.length === 1, "Expected exactly one employee update.");
+
+      const afterAuth = await deriveAuthorization(tx);
+      assert(
+        afterAuth.employee.clerk_user_id === productionClerkId,
+        "Production mapping was not written.",
+      );
+
+      const after = await readCanonicalState(tx, productionClerkId);
+
+      assert(
+        before.hash !== after.hash,
+        "Full before/after hashes are identical.",
+      );
+      assert(
+        isDeepStrictEqual(
+          protectedState(before.state),
+          protectedState(after.state),
+        ),
+        "Protected state changed unexpectedly.",
+      );
+      assert(
+        isDeepStrictEqual(
+          afterAuth.effectivePermissions,
+          EXPECTED_PERMISSIONS,
+        ),
+        "Effective permissions changed.",
+      );
+      assert(
+        isDeepStrictEqual(afterAuth.departmentIds, []),
+        "Department assignments changed.",
+      );
+
+      const [collisionAfter] = await tx`
+        select count(*)::int as count
+        from dhoip.employees
+        where clerk_user_id = ${productionClerkId}
+          and id <> ${auth.employee.id};
+      `;
+      assert(
+        collisionAfter.count === 0,
+        "Production collision appeared during the transaction.",
+      );
+
+      const [oldMapping] = await tx`
+        select count(*)::int as count
+        from dhoip.employees
+        where id = ${auth.employee.id}
+          and clerk_user_id = ${oldClerkId};
+      `;
+      assert(oldMapping.count === 0, "Old mapping still resolves.");
+
+      // The external maintenance record must be finalized by the approved
+      // external control process after commit. It is intentionally not
+      // database-atomic.
+      committedResult = {
+        changeReference: CHANGE_REFERENCE,
+        beforeHash: before.hash,
+        afterHash: after.hash,
+        protectedStateEqual: true,
+        targetEmployeeNumber: TARGET_EMPLOYEE_NUMBER,
+      };
+    });
+
+    // Reached only after sql.begin() returns successfully, i.e. after commit.
+    console.log(
+      JSON.stringify({
+        ...committedResult,
+        transaction: "committed",
+      }),
+    );
+  } finally {
+    await sql.end({ timeout: 5 });
+  }
+}
+
+run().catch(() => {
+  console.error("Maintenance transaction failed.");
+  process.exitCode = 1;
+});
+```
+
+Important:
+- The before hash check is a safety assertion against the approved preflight.
+- If the actual before hash does not match, the transaction aborts.
+- The code does not insert employee audit events.
+- The code does not create database objects.
+- The code does not change roles, grants, membership, ownership, or RLS.
+- The code locks only assignment tables it can lock. It cannot safely lock
+  role/permission definition tables in SHARE ROW EXCLUSIVE mode.
+- The code's console output contains hashes and non-sensitive values only. It
+  must not print Clerk identities.
+
+4. FULL HASH AND PROTECTED-STATE COMPARISON
+--------------------------------------------
+
+Canonical state includes:
+- v = 1
+- employee_id
+- employee_number
+- email
+- status
+- clerk_user_id
+- session_invalid_before
+- sessions_revoked_at
+- roles: sorted [{ key, active }]
+- permissions: sorted effective permission keys
+- departments: sorted active department IDs
+
+Full hash:
+- SQL JSONB canonical text
+- UTF-8
+- pg_catalog.sha256
+- lowercase hex
+
+Full before/after hashes must differ because the Clerk identity changes.
+
+Protected state:
+- same canonical object with clerk_user_id removed;
+- updated_at was never included;
+- complete deep equality required;
+- must also verify employee number, email, status, roles, permissions,
+  departments, and session invalidation fields are unchanged.
+
+The implementation uses `isDeepStrictEqual` on the protected JSON objects and
+the SQL canonical hashes for before/after evidence.
+
+5. CONCURRENCY ANALYSIS
+------------------------
+
+[VERIFIED] Advisory lock: serializes this specific maintenance operation.
+[VERIFIED] Target employee row lock: protects the target mapping and
+employee fields.
+[VERIFIED] `postgres` has UPDATE on dhoip.employee_roles and
+dhoip.employee_departments, so `LOCK TABLE ... IN SHARE ROW EXCLUSIVE MODE` is
+permitted for those tables.
+[VERIFIED] `postgres` has only SELECT on dhoip.roles, dhoip.role_permissions,
+and dhoip.permissions. It can only take ACCESS SHARE locks there; ACCESS SHARE
+does not block writers.
+[VERIFIED] Therefore the implementation cannot block concurrent role-definition
+or permission-definition changes.
+[INFERENCE] It can block concurrent employee-role and employee-department
+assignment writes during the maintenance transaction.
+[INFERENCE] SERIALIZABLE can detect some conflicting changes but is not a
+guarantee against every possible concurrent write path, external SQL session,
+or post-check commit.
+[RECOMMENDED] Use a maintenance window.
+[RECOMMENDED] Treat role/permission-definition changes during the window as a
+release risk requiring rollback/review.
+
+Concurrency limitations that remain:
+- another administrator could change role assignments before the assignment
+  table lock is acquired;
+- role/permission definitions can change because those tables cannot be locked
+  in the desired mode with current privileges;
+- the advisory lock does not coordinate with the application because the
+  application does not use it;
+- a change could occur after the final read but before commit.
+
+The implementation rechecks protected state before commit and aborts on a
+detected change, but it does not claim absolute concurrency prevention.
+
+6. EXTERNAL MAINTENANCE AUDIT TEMPLATE
+---------------------------------------
+
+This is an external record only. It is not atomic with the database transaction.
+
+Template:
+
+  change_reference: DHOIP-CLERK-PROD-RELINK-2026-12-05-001
+  approval_reference: <REQUIRED — genuine, independently traceable approval>
+  operator_reference: <REQUIRED — genuine, independently traceable operator>
+  target_employee_number: DHC-ADMIN-0001
+  operation: employee.clerk_identity.relink
+  execution_source: parameterized-local-maintenance-client
+  database_session_user: postgres
+  timestamp: <actual timestamp>
+  before_state_hash: 9c7c06ef3c03f1306b54e71d4a45fc3a2fa395a55781547162064128c0f40a27
+  after_state_hash: <actual after hash>
+  protected_state_comparison: equal/not equal
+  transaction_result: committed/rolled_back
+  post_commit_verification: passed/failed
+  atomicity: NON-ATOMIC EXTERNAL RECORD
+
+Approval and operator values must not be invented. They are currently
+unresolved requirements for execution.
+
+7. ROLLBACK AND POST-COMMIT FAILURE HANDLING
+---------------------------------------------
+
+[RECOMMENDED] Any failed assertion, mismatch, collision, permission difference,
+unexpected state difference, or update count aborts the transaction. The
+employee mapping remains unchanged.
+
+[RECOMMENDED] If the client crashes before commit, PostgreSQL rolls back.
+
+[RECOMMENDED] If commit succeeds but the external record cannot be finalized:
+- do not automatically reverse the identity mapping;
+- preserve client output, before/after hashes, and transaction result;
+- investigate with read-only queries;
+- require separate written approval for any corrective update;
+- record the external audit gap.
+
+[RECOMMENDED] Do not use automatic retry after serialization or assembly failures;
+repeat the full preflight and obtain fresh authorization.
+
+8. POST-COMMIT VERIFICATION
+----------------------------
+
+[RECOMMENDED] Read-only checks:
+- exactly one employee for DHC-ADMIN-0001;
+- active;
+- Production identity maps to exactly one employee;
+- that employee is DHC-ADMIN-0001;
+- old Development identity no longer maps to the target;
+- no other employee has the Production identity;
+- active system_admin remains;
+- effective permissions remain the same 17 keys;
+- active department assignments remain empty;
+- employee number, email, status unchanged;
+- no second administrator;
+- before/after hashes recorded;
+- protected state comparison equal;
+- no employee audit actor fabricated;
+- role membership/grantor unchanged;
+- RLS/FORCE RLS unchanged;
+- dhoip_app unchanged;
+- dhoip_migrator disabled.
+
+9. PREFLIGHT STATUS AND UNRESOLVED RISKS
+-----------------------------------------
+
+Technical precondition checks: PASS.
+Implementation prepared: YES, unexecuted.
+Execution status: CONDITIONAL.
+
+Unresolved:
+- genuine approval reference is not supplied;
+- independently traceable operator reference is not supplied;
+- external audit record is not atomic;
+- concurrency of role/permission definitions cannot be fully blocked with
+  current privileges;
+- the Development administrator mapping will no longer resolve on Vercel after
+  the change;
+- the operation uses a BYPASSRLS `postgres` maintenance connection.
+
+### Review findings
+
+[VERIFIED] Both permission derivations now join `dhoip.permissions` through
+`p.key = rp.permission_key`.
+[VERIFIED] The live permission result contains exactly the 17 expected keys in
+deterministic sorted order; count alone is not used.
+[VERIFIED] Recomputing the canonical before-state with the permissions join
+produced the same approved hash.
+[VERIFIED] The implementation now asserts exactly one active target employee
+before selecting and locking the row.
+[VERIFIED] The transaction callback assigns a result object; the CLI prints
+`transaction: "committed"` only after `sql.begin()` returns successfully.
+[VERIFIED] A failed callback or commit does not print a committed result; the
+failure handler prints a generic message only.
+[VERIFIED] Existing safety conditions remain: before hash assertion, collision
+checks, active system_admin, exact 17 permissions, empty departments, target
+row lock, assignment locks, protected-state deep equality, after-update identity
+verification, no employee audit insertion, and no automatic post-commit
+reversal.
+[VERIFIED] No separate maintenance script was created.
+
+10. OPERATIONS NOT PERFORMED
+-----------------------------
+
+- No identity update.
+- No transaction execution or commit.
+- No GRANT, REVOKE, SET ROLE, membership change, or role change.
+- No DDL, migration, or database object creation.
+- No employee or maintenance audit insertion.
+- No Clerk configuration or account change.
+- No Supabase configuration change.
+- No application, environment, Git, Vercel, or Hostinger change.
+- No secret, password, connection string, or Clerk identity printed.
+
+11. FILES INSPECTED
+-------------------
+
+- src/server/auth/staff.ts
+- src/server/db/schema/staff.ts
+- src/server/db/transaction.ts
+- scripts/bootstrap-admin-core.mjs
+- scripts/bootstrap-admin.mjs
+- docs/03-delivery/FIRST_PRODUCTION_ADMIN_RUNBOOK.md
+- docs/03-delivery/FIRST_ADMIN_AND_LOCAL_BOOTSTRAP.md
+- docs/03-delivery/CLERK_PRODUCTION_SETUP_RUNBOOK.md
+- drizzle/0000_foundation.sql through 0003_faulty_scorpion.sql
+- prior final preflight reports
+
+Live catalog queries were read-only. No DB writes were performed.
+
+PREPARED — NOT EXECUTED — AWAITING SEPARATE AUTHORIZATION.
+
+Do not execute the prepared code until separate written authorization is given.

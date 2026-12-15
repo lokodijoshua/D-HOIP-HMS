@@ -76,7 +76,13 @@ production-ready or deployed. Feature readiness is classified in the
 | `02-architecture/ARCHITECTURE_FOUNDATION.md` | Proposed architecture foundation across all domains | Proposed |
 | `02-architecture/PATIENT_REGISTRY_M1.md` | Synthetic-only Patient Management M1 scope, identity fields, duplicate rules, and production guard | Approved synthetic preview scope |
 | `02-architecture/STAGE_B_DATABASE_SECURITY_SPIKE.md` | Non-patient Clerk, Drizzle, transaction-claims, and RLS security scaffold; live development, actual-helper, and controlled real Clerk request evidence; temporary fixtures cleaned up | Development implementation; security spike; not production ready |
+| `02-architecture/STAGE_B_DATABASE_SECURITY_REMEDIATION.md` | Proposed three-role runtime/owner/migrator PostgreSQL security remediation with PG17 membership semantics; development PG17.12 verified, staging/production unverified | Proposed design; no gate or implementation approved |
+| `02-architecture/PRODUCTION_FOUNDATION_P0.md` | Proposed three-role PostgreSQL 17 design, controlled migration runner, runtime/migration environment separation, Vercel/Supabase/Clerk matrix, Data API denial, secret ownership, and verification/rollback design | Proposed design; owner-approved direction; development Supabase PG17.12 verified; staging/production unverified; execution not authorized |
+| `02-architecture/P0_A_IMPLEMENTATION_PLAN.md` | Prepared P0-A non-production bootstrap, PG17 timed migration membership, controlled runner, synthetic migration, Data API verification, and recovery plan | P0-A-G0 OWNER-APPROVED — REVIEW ONLY; G1 preparation authorized; G1 not approved/executed; development PG17.12 verified; staging/production unverified |
+| `06-design/REGISTRY_UI_V1_0.md` | Proposed Registry UI/UX design, screen inventory, component strategy, backend dependencies, and implementation sequence | Proposed |
+| `06-design/REGISTRY_REGISTRATION_INCREMENT_2.md` | Proposed Increment 2 registration clarity and duplicate-review investigation, integrity findings, UI-only scope, blocked backend dependencies, and increment plan | Proposed |
 | `03-delivery/DEVOPS_LIFECYCLE.md` | Proposed delivery, release, and operations lifecycle | Proposed |
+| `03-delivery/MANAGED_DATABASE_AND_VERCEL_READINESS.md` | Phase 2 managed PostgreSQL, Vercel, and exact environment-variable readiness matrix | Investigation and preparation only; no deployment approval |
 
 ## 5. Proposed documentation structure
 
@@ -120,6 +126,7 @@ docs/
 18. `02-architecture/STAGE_B_DATABASE_SECURITY_SPIKE.md` when working on authentication, database
     access, or RLS
 19. `03-delivery/DEVOPS_LIFECYCLE.md`
+20. `03-delivery/MANAGED_DATABASE_AND_VERCEL_READINESS.md` when preparing managed PostgreSQL or Vercel
 
 Then read only the documents relevant to the task. Do not load the entire documentation set
 indiscriminately.

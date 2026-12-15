@@ -19,11 +19,30 @@ function clerk(id: string, email = `${id}@example.test`) {
 
 describe.skipIf(!live)("first-administrator bootstrap", () => {
   beforeEach(async () => {
-    await adminClient!`
-      truncate table dhoip.employee_audit_events, dhoip.employee_departments,
-        dhoip.employee_roles, dhoip.role_permissions, dhoip.employees, dhoip.roles,
-        dhoip.permissions restart identity cascade
+    const [auditTruncateTrigger] = await adminClient!`
+      select 1 from pg_trigger
+      where tgname = 'provisioning_audit_events_no_truncate'
     `;
+    if (auditTruncateTrigger) {
+      await adminClient!`
+        alter table dhoip.provisioning_audit_events
+        disable trigger provisioning_audit_events_no_truncate
+      `;
+    }
+    try {
+      await adminClient!`
+        truncate table dhoip.employee_audit_events, dhoip.employee_departments,
+          dhoip.employee_roles, dhoip.role_permissions, dhoip.employees, dhoip.roles,
+          dhoip.permissions restart identity cascade
+      `;
+    } finally {
+      if (auditTruncateTrigger) {
+        await adminClient!`
+          alter table dhoip.provisioning_audit_events
+          enable trigger provisioning_audit_events_no_truncate
+        `;
+      }
+    }
     await adminClient!`
       insert into dhoip.permissions (key, description) values
         ('employee.manage','Manage employees'), ('role.manage','Manage roles'),

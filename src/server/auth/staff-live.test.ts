@@ -22,6 +22,13 @@ const adminClient = live
   ? postgres(testAdminUrl!, { max: 1, prepare: false })
   : undefined;
 
+async function asOwner<T>(fn: (tx: any) => Promise<T>): Promise<T> {
+  return adminClient!.begin(async (tx) => {
+    await tx.unsafe("set local role dhoip_owner");
+    return fn(tx);
+  });
+}
+
 const ACTIVE_SUBJECT = "user_staff_live_active";
 const INACTIVE_SUBJECT = "user_staff_live_inactive";
 const UNPROVISIONED_SUBJECT = "user_staff_live_unprovisioned";
@@ -37,55 +44,85 @@ describe.skipIf(!live)("Live staff identity mapping", () => {
   let departmentId: string;
 
   beforeAll(async () => {
-    await adminClient!`
-      truncate table dhoip.employee_departments, dhoip.employee_roles,
-        dhoip.role_permissions, dhoip.employees, dhoip.roles,
-        dhoip.permissions, dhoip.departments restart identity cascade
+    const [auditTruncateTrigger] = await adminClient!`
+      select 1 from pg_trigger
+      where tgname = 'provisioning_audit_events_no_truncate'
     `;
-
-    const [permission] = await adminClient!`
-      insert into dhoip.permissions (key, description)
-      values ('test.patient.read', 'Live authorization test permission')
-      returning key
-    `;
-
-    const [role] = await adminClient!`
-      insert into dhoip.roles (key, name, active)
-      values ('test-registrar', 'Test Registrar', true)
-      returning id
-    `;
-    roleId = role!.id;
-
-    await adminClient!`
-      insert into dhoip.role_permissions (role_id, permission_key)
-      values (${roleId}, ${permission!.key})
-    `;
-
-    const [department] = await adminClient!`
-      insert into dhoip.departments (code, name, active)
-      values ('TEST-REG', 'Test Registry Department', true)
-      returning id
-    `;
-    departmentId = department!.id;
-
-    for (const [subject, status] of [
-      [ACTIVE_SUBJECT, "active"],
-      [INACTIVE_SUBJECT, "inactive"],
-    ] as const) {
-      const [employee] = await adminClient!`
-        insert into dhoip.employees (clerk_user_id, first_name, last_name, status)
-        values (${subject}, 'Live', ${status === "active" ? "Active" : "Inactive"}, ${status})
-        returning id
+    if (auditTruncateTrigger) {
+      await adminClient!`
+        alter table dhoip.provisioning_audit_events
+        disable trigger provisioning_audit_events_no_truncate
       `;
-
-      if (status === "active") {
-        await adminClient!`
-          insert into dhoip.employee_roles (employee_id, role_id)
-          values (${employee!.id}, ${roleId})
+    }
+    try {
+      await asOwner(async (tx) => {
+        await tx`
+          truncate table
+            dhoip.staff_write_nonces,
+            dhoip.signing_keys,
+            dhoip.protected_employees,
+            dhoip.employee_departments,
+            dhoip.employee_roles,
+            dhoip.role_permissions,
+            dhoip.employees,
+            dhoip.roles,
+            dhoip.permissions,
+            dhoip.departments
+          restart identity cascade
         `;
+
+        const [permission] = await tx`
+          insert into dhoip.permissions (key, description)
+          values ('test.patient.read', 'Live authorization test permission')
+          returning key
+        `;
+
+        const [role] = await tx`
+          insert into dhoip.roles (key, name, active)
+          values ('test-registrar', 'Test Registrar', true)
+          returning id
+        `;
+        roleId = role.id;
+
+        await tx`
+          insert into dhoip.role_permissions (role_id, permission_key)
+          values (${roleId}, ${permission.key})
+        `;
+
+        const [department] = await tx`
+          insert into dhoip.departments (code, name, active)
+          values ('TEST-REG', 'Test Registry Department', true)
+          returning id
+        `;
+        departmentId = department.id;
+
+        for (const [subject, status] of [
+          [ACTIVE_SUBJECT, "active"],
+          [INACTIVE_SUBJECT, "inactive"],
+        ] as const) {
+          const [employee] = await tx`
+            insert into dhoip.employees (clerk_user_id, first_name, last_name, status)
+            values (${subject}, 'Live', ${status === "active" ? "Active" : "Inactive"}, ${status})
+            returning id
+          `;
+
+          if (status === "active") {
+            await tx`
+              insert into dhoip.employee_roles (employee_id, role_id)
+              values (${employee.id}, ${roleId})
+            `;
+            await tx`
+              insert into dhoip.employee_departments (employee_id, department_id)
+              values (${employee.id}, ${departmentId})
+            `;
+          }
+        }
+      });
+    } finally {
+      if (auditTruncateTrigger) {
         await adminClient!`
-          insert into dhoip.employee_departments (employee_id, department_id)
-          values (${employee!.id}, ${departmentId})
+          alter table dhoip.provisioning_audit_events
+          enable trigger provisioning_audit_events_no_truncate
         `;
       }
     }

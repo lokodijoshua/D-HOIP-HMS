@@ -33,6 +33,13 @@ if (live && testDatabaseUrl) {
 
 const adminClient = live ? postgres(testAdminUrl!, { max: 1, prepare: false }) : undefined;
 
+async function asOwner<T>(fn: (tx: any) => Promise<T>): Promise<T> {
+  return adminClient!.begin(async (tx) => {
+    await tx.unsafe("set local role dhoip_owner");
+    return fn(tx);
+  });
+}
+
 const DOCTOR = "user_live_doctor";
 const OTHER_DOCTOR = "user_live_other_doctor";
 const NO_DEPARTMENT_DOCTOR = "user_live_no_department_doctor";
@@ -44,14 +51,33 @@ let encounterId = "";
 
 describe.skipIf(!live)("Live clinical encounter workflow", () => {
   beforeAll(async () => {
-    await adminClient!`
-      truncate table dhoip.clinical_audit_events, dhoip.consultation_addenda,
-        dhoip.consultations, dhoip.encounters, dhoip.patient_audit_events,
-        dhoip.patient_submission_idempotency, dhoip.patients,
-        dhoip.employee_departments, dhoip.employee_roles, dhoip.role_permissions,
-        dhoip.employees, dhoip.roles, dhoip.permissions, dhoip.departments
-        restart identity cascade
+    const [auditTruncateTrigger] = await adminClient!`
+      select 1 from pg_trigger
+      where tgname = 'provisioning_audit_events_no_truncate'
     `;
+    if (auditTruncateTrigger) {
+      await adminClient!`
+        alter table dhoip.provisioning_audit_events
+        disable trigger provisioning_audit_events_no_truncate
+      `;
+    }
+    try {
+      await adminClient!`
+        truncate table dhoip.clinical_audit_events, dhoip.consultation_addenda,
+          dhoip.consultations, dhoip.encounters, dhoip.patient_audit_events,
+          dhoip.patient_submission_idempotency, dhoip.patients,
+          dhoip.employee_departments, dhoip.employee_roles, dhoip.role_permissions,
+          dhoip.employees, dhoip.roles, dhoip.permissions, dhoip.departments
+          restart identity cascade
+      `;
+    } finally {
+      if (auditTruncateTrigger) {
+        await adminClient!`
+          alter table dhoip.provisioning_audit_events
+          enable trigger provisioning_audit_events_no_truncate
+        `;
+      }
+    }
     await adminClient!`
       insert into dhoip.permissions (key, description) values
         ('patient.search','Search patient records'),
@@ -79,23 +105,25 @@ describe.skipIf(!live)("Live clinical encounter workflow", () => {
       returning id
     `;
     departmentId = department!.id;
-    for (const subject of [DOCTOR, OTHER_DOCTOR, NO_DEPARTMENT_DOCTOR]) {
-      const [employee] = await adminClient!`
-        insert into dhoip.employees (clerk_user_id,first_name,last_name,status)
-        values (${subject},'Live',${subject === DOCTOR ? "Doctor" : "Other"},'active')
-        returning id
-      `;
-      await adminClient!`
-        insert into dhoip.employee_roles (employee_id,role_id)
-        select ${employee!.id}, id from dhoip.roles where key='doctor'
-      `;
-      if (subject === DOCTOR) {
-        await adminClient!`
-          insert into dhoip.employee_departments (employee_id,department_id)
-          values (${employee!.id},${departmentId})
+    await asOwner(async (tx) => {
+      for (const subject of [DOCTOR, OTHER_DOCTOR, NO_DEPARTMENT_DOCTOR]) {
+        const [employee] = await tx`
+          insert into dhoip.employees (clerk_user_id,first_name,last_name,status)
+          values (${subject},'Live',${subject === DOCTOR ? "Doctor" : "Other"},'active')
+          returning id
         `;
+        await tx`
+          insert into dhoip.employee_roles (employee_id,role_id)
+          select ${employee.id}, id from dhoip.roles where key='doctor'
+        `;
+        if (subject === DOCTOR) {
+          await tx`
+            insert into dhoip.employee_departments (employee_id,department_id)
+            values (${employee.id},${departmentId})
+          `;
+        }
       }
-    }
+    });
     const [patient] = await adminClient!`
       insert into dhoip.patients (
         hospital_id,family_name,given_name,middle_name,preferred_name,sex,

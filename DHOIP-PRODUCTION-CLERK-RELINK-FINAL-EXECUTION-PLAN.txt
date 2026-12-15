@@ -1,0 +1,534 @@
+DHOIP-PRODUCTION-CLERK-RELINK-FINAL-EXECUTION-PLAN
+==================================================
+
+Status: PREPARATION ONLY
+Implementation: NOT AUTHORIZED
+Database changes: NONE
+Role/membership changes: NONE
+Clerk changes: NONE
+Git/deployment changes: NONE
+
+1. EXECUTIVE DECISION
+----------------------
+
+[BLOCKER] No fully executable procedure exists under the current constraints
+that can both:
+- obtain the required dhoip_owner execution context; and
+- restore the dhoip_owner -> postgres membership exactly as it exists today.
+
+The current membership row has:
+- member: postgres
+- granted role: dhoip_owner
+- grantor: supabase_admin
+- ADMIN OPTION: true
+- INHERIT: false
+- SET: false
+
+[VERIFIED] PostgreSQL 17 supports changing the existing membership options with:
+
+  GRANT dhoip_owner TO postgres
+    WITH ADMIN TRUE, INHERIT FALSE, SET TRUE;
+
+[VERIFIED] `postgres` has ADMIN OPTION on dhoip_owner and therefore can alter
+the membership's options.
+
+[BLOCKER] `GRANT` executed by `postgres` records `postgres` as the grantor.
+The original grantor is `supabase_admin`. PostgreSQL documentation states that
+without GRANTED BY the grant is recorded as having been done by the current
+role. `GRANTED BY supabase_admin` cannot be used by `postgres` because
+`postgres` does not possess `supabase_admin` privileges (not a member and not
+a superuser). Therefore the original grantor cannot be restored by the current
+connection.
+
+[BLOCKER] The requirement to preserve the original membership attributes
+therefore cannot be satisfied with the current `postgres` connection.
+
+[UNVERIFIED] A platform-superuser `supabase_admin` connection could grant the
+membership with the original grantor, but it is a broader trust boundary, is
+not available/authorized here, and is not recommended as the default.
+
+Conclusion: stop before execution. Do not run the temporary membership command
+on the current connection. The audit/state design below is corrected and can be
+used only after a grantor-preserving, least-privilege execution path is approved.
+
+2. VERIFIED LIVE FACTS
+-----------------------
+
+[VERIFIED] Database: PostgreSQL 17.12.
+[VERIFIED] current_database: postgres.
+[VERIFIED] current_user: postgres; session_user: postgres.
+[VERIFIED] postgres is not a superuser.
+[VERIFIED] postgres has BYPASSRLS, CREATEROLE, and CREATEDB.
+[VERIFIED] dhoip schema owner: dhoip_owner.
+[VERIFIED] dhoip_owner has USAGE and CREATE on dhoip.
+[VERIFIED] postgres has USAGE but not CREATE on dhoip.
+[VERIFIED] dhoip_owner and dhoip_migrator are NOLOGIN.
+[VERIFIED] dhoip_owner and dhoip_migrator do not have BYPASSRLS.
+[VERIFIED] Membership row:
+  - dhoip_owner -> postgres
+  - grantor: supabase_admin
+  - admin_option: true
+  - inherit_option: false
+  - set_option: false
+[VERIFIED] pg_has_role('postgres','dhoip_owner','MEMBER') = true.
+[VERIFIED] pg_has_role('postgres','dhoip_owner','USAGE') = false.
+[VERIFIED] pg_has_role('postgres','supabase_admin','MEMBER') = false.
+[VERIFIED] pg_has_role('postgres','supabase_admin','USAGE') = false.
+[VERIFIED] postgres cannot use GRANTED BY supabase_admin under current
+privileges.
+
+[VERIFIED] Target employee:
+- DHC-ADMIN-0001
+- exactly one row
+- active
+- active system_admin role
+- 1 active role assignment
+- 17 effective permissions
+- 0 active department assignments
+- existing Clerk mapping differs from Production identity
+- Production mapping rows: 0
+- Production collisions: 0
+
+[VERIFIED] Relevant schema:
+- employees.clerk_user_id: text, NOT NULL, unique index
+- employees.updated_at: timestamptz, NOT NULL, default now()
+- employee_roles and employee_departments use revoked_at and active unique indexes
+- roles has key and active
+- role_permissions is the role-to-permission relationship
+- permissions has key and description; there is no permission active flag
+- no triggers on employees, employee_roles, employee_departments, roles,
+  role_permissions, or permissions
+
+[VERIFIED] RLS:
+- employees: RLS enabled and FORCE RLS enabled
+- employee_audit_events: RLS enabled and FORCE RLS enabled
+- employees_owner_provision policy exists for dhoip_owner
+- employee_audit_events_owner_provision policy exists for dhoip_owner
+- employee_audit_events authenticated insert requires a real employee actor
+
+[VERIFIED] pg_catalog.sha256(bytea) exists.
+[VERIFIED] dhoip.maintenance_audit_events does not exist.
+
+3. CORRECTED MEMBERSHIP PROCEDURE
+----------------------------------
+
+[VERIFIED] Exact PostgreSQL 17 syntax is supported:
+
+  GRANT dhoip_owner TO postgres
+    WITH ADMIN TRUE, INHERIT FALSE, SET TRUE;
+
+  GRANT dhoip_owner TO postgres
+    WITH ADMIN TRUE, INHERIT FALSE, SET FALSE;
+
+[VERIFIED] ADMIN TRUE, INHERIT FALSE, and SET FALSE are the current values.
+[VERIFIED] The current grantor is supabase_admin.
+[BLOCKER] The current connection cannot preserve that grantor.
+[BLOCKER] No role membership change may be executed under this task.
+
+Candidate sequence, NOT EXECUTABLE under current constraints:
+
+  begin;
+  set transaction isolation level serializable;
+  select pg_advisory_xact_lock(748291);
+
+  -- Captures current option values and grantor for comparison.
+  -- Current grantor: supabase_admin.
+
+  grant dhoip_owner to postgres
+    with admin true, inherit false, set true;
+
+  set local role dhoip_owner;
+  set local search_path = dhoip, pg_catalog;
+
+  -- Assertions and maintenance work would follow.
+
+  reset role;
+
+  grant dhoip_owner to postgres
+    with admin true, inherit false, set false;
+
+  -- This restores options but NOT the original grantor.
+  -- The grantor is now postgres, not supabase_admin.
+
+[BLOCKER] Because the original grantor cannot be restored from the current
+connection, this sequence is rejected for execution.
+
+Possible alternative requiring separate approval:
+- an approved supabase_admin/platform-superuser connection that grants the
+  membership while preserving supabase_admin as grantor;
+- or a separately approved owner-capable maintenance principal/connection.
+Neither is currently established.
+
+4. EXACT MAINTENANCE AUDIT TABLE
+---------------------------------
+
+[RECOMMENDED] Not created. This definition corrects the prior NOT NULL conflict.
+
+  create table dhoip.maintenance_audit_events (
+    id uuid primary key default gen_random_uuid(),
+
+    target_employee_id uuid not null
+      references dhoip.employees(id) on delete restrict,
+
+    event_type text not null,
+    change_reference text not null,
+    approval_reference text not null,
+    reason text not null,
+    database_session_user text not null,
+    execution_source text not null,
+    operator_reference text,
+    operator_verification_status text not null,
+    result text not null,
+
+    before_state_hash text not null,
+    after_state_hash text not null,
+    evidence jsonb not null default '{}'::jsonb,
+    created_at timestamptz not null default now(),
+
+    constraint maintenance_audit_events_event_type_check
+      check (event_type in (
+        'employee.clerk_identity.relink',
+        'maintenance.operator.provenance.verified'
+      )),
+
+    constraint maintenance_audit_events_operator_status_check
+      check (operator_verification_status in (
+        'pending_external_log_verification',
+        'verified',
+        'unverified'
+      )),
+
+    constraint maintenance_audit_events_result_check
+      check (result in ('succeeded', 'failed', 'pending', 'verified')),
+
+    constraint maintenance_audit_events_before_hash_check
+      check (before_state_hash ~ '^[0-9a-f]{64}$'),
+
+    constraint maintenance_audit_events_after_hash_check
+      check (after_state_hash ~ '^[0-9a-f]{64}$'),
+
+    constraint maintenance_audit_events_distinct_hash_check
+      check (before_state_hash <> after_state_hash),
+
+    constraint maintenance_audit_events_evidence_object_check
+      check (jsonb_typeof(evidence) = 'object'),
+
+    constraint maintenance_audit_events_provenance_shape_check
+      check (
+        (
+          event_type = 'employee.clerk_identity.relink'
+          and operator_reference is null
+          and operator_verification_status = 'pending_external_log_verification'
+          and result = 'succeeded'
+        )
+        or
+        (
+          event_type = 'maintenance.operator.provenance.verified'
+          and operator_reference is not null
+          and operator_verification_status = 'verified'
+          and result = 'verified'
+        )
+      )
+  );
+
+  create unique index maintenance_audit_events_primary_change_reference_key
+    on dhoip.maintenance_audit_events (change_reference)
+    where event_type = 'employee.clerk_identity.relink';
+
+  create index maintenance_audit_events_target_at_idx
+    on dhoip.maintenance_audit_events (target_employee_id, created_at);
+
+  alter table dhoip.maintenance_audit_events enable row level security;
+  alter table dhoip.maintenance_audit_events force row level security;
+
+  revoke all on table dhoip.maintenance_audit_events
+    from public, anon, authenticated, dhoip_app, service_role;
+
+  create policy maintenance_audit_events_owner_all
+    on dhoip.maintenance_audit_events
+    for all
+    to dhoip_owner
+    using (true)
+    with check (true);
+
+  create function dhoip.maintenance_audit_events_no_mutation()
+  returns trigger
+  language plpgsql
+  as $$
+  begin
+    raise exception 'maintenance_audit_events is append-only';
+  end;
+  $$;
+
+  create trigger maintenance_audit_events_no_update_delete
+    before update or delete on dhoip.maintenance_audit_events
+    for each row execute function dhoip.maintenance_audit_events_no_mutation();
+
+  revoke all on function dhoip.maintenance_audit_events_no_mutation()
+    from public, anon, authenticated, dhoip_app, service_role;
+
+[VERIFIED] This resolves the prior inconsistency: primary relink events permit
+`operator_reference = NULL` while verification is pending.
+
+5. AUDIT LIFECYCLE AND PROVENANCE
+----------------------------------
+
+[RECOMMENDED] Primary event:
+- event_type: employee.clerk_identity.relink
+- operator_reference: NULL
+- operator_verification_status: pending_external_log_verification
+- result: succeeded
+- database_session_user: actual session user
+- execution_source: actual execution method
+- change_reference: unique primary key value
+- approval_reference: real approved reference
+- before/after hashes and evidence
+
+[RECOMMENDED] Later verification event:
+- event_type: maintenance.operator.provenance.verified
+- same change_reference
+- operator_reference: verified external operator identity
+- operator_verification_status: verified
+- result: verified
+- evidence: log evidence or approved reference; no raw Clerk IDs
+- same hashes as primary, or re-linked evidence
+The partial unique index permits this second event because it enforces uniqueness
+only for the primary event type.
+
+[RECOMMENDED] The primary event must not be updated after insertion. The trigger
+enforces append-only behavior.
+
+[BLOCKER] The execution connection cannot restore the original membership
+grantor, so primary event execution remains blocked.
+
+[UNVERIFIED] Operator provenance cannot be completed until an execution log and
+the dashboard-team-member record are independently reviewed.
+
+6. PARAMETER HANDLING
+---------------------
+
+[BLOCKER] Supabase SQL Editor cannot accept secure bind parameters. A manual
+literal replacement is not an acceptable parameterized execution method for the
+Production Clerk identity.
+
+[RECOMMENDED] Use an approved maintenance client (for example the existing
+Node/Postgres client) with real bind parameters:
+
+  set_config('app.prod_clerk_id', $1, true)
+  set_config('app.approval_reference', $2, true)
+
+[RECOMMENDED] The client must keep both values only in process memory, not in
+command arguments, logs, reports, files, or repository state.
+
+[RECOMMENDED] SQL Editor may be used only for read-only verification after
+execution, not for secret-bearing maintenance input.
+
+[UNVERIFIED] No approved owner-capable maintenance client path currently exists
+because of the grantor blocker.
+
+7. CORRECTED BEFORE/AFTER SECURITY SNAPSHOT
+--------------------------------------------
+
+[RECOMMENDED] Canonical JSON state fields:
+
+- v: 1
+- employee_id
+- employee_number
+- email
+- status
+- clerk_user_id
+- session_invalid_before
+- sessions_revoked_at
+- roles: sorted array of { key, active }
+- permissions: sorted array of effective permission keys derived through
+  employee_roles -> roles(active) -> role_permissions -> permissions
+- departments: sorted array of active department IDs
+
+No permission active flag exists in the actual schema; do not invent one.
+Use the same field order and JSONB canonicalization for both snapshots.
+
+before_state_hash =
+  encode(pg_catalog.sha256(convert_to(before_state::text, 'UTF8')), 'hex')
+
+after_state_hash =
+  encode(pg_catalog.sha256(convert_to(after_state::text, 'UTF8')), 'hex')
+
+[RECOMMENDED] Protected comparison:
+- Remove only clerk_user_id from both JSON objects and require equality.
+- Exclude updated_at from the snapshot, since it is expected to change.
+- Require before_state_hash <> after_state_hash.
+- Require 64 lowercase hex characters for both.
+- Verify roles, permissions, departments, status, email, employee number,
+  and session-invalidation fields are unchanged.
+
+[VERIFIED] A count of 17 permissions is not sufficient alone; the actual sorted
+effective permission set and role chain must match.
+
+8. CONCURRENCY AND LOCKING
+---------------------------
+
+[RECOMMENDED] Use SERIALIZABLE isolation plus explicit table locks:
+
+  lock table
+    dhoip.employees,
+    dhoip.employee_roles,
+    dhoip.employee_departments,
+    dhoip.roles,
+    dhoip.role_permissions,
+    dhoip.permissions
+  in share row exclusive mode;
+
+[RECOMMENDED] Lock the target employee row with FOR UPDATE and verify the exact
+employee number and active status.
+
+[RECOMMENDED] Advisory lock alone is insufficient because the application does
+not participate in that advisory-lock protocol.
+
+[RECOMMENDED] Use a maintenance window; the table locks block concurrent writes
+to employee/role/permission/department relationships for the duration.
+
+[VERIFIED] The tables have no triggers that would unexpectedly alter the
+relationships.
+
+9. CORRECTED TRANSACTION DESIGN
+--------------------------------
+
+Status: [BLOCKER] Do not execute until a grantor-preserving execution path is
+approved.
+
+The transaction must include:
+1. Begin.
+2. Serializable isolation.
+3. Advisory lock.
+4. Validate original membership options and grantor.
+5. Temporarily enable SET on the existing membership.
+6. Verify membership options.
+7. SET LOCAL ROLE dhoip_owner.
+8. Verify current_user, session_user, RLS, and owner policy.
+9. Lock relevant tables and target row.
+10. Verify target employee, old mapping, collision, role, permissions, and
+    departments.
+11. Compute before-state JSON and hash.
+12. Create maintenance audit table/trigger/policy if absent and exact.
+13. Update only clerk_user_id and updated_at.
+14. Require exactly one row.
+15. Compute after-state JSON and hash.
+16. Compare protected fields.
+17. Insert primary audit event with operator pending.
+18. RESET ROLE.
+19. Restore membership options.
+20. Verify restored options and grantor.
+21. Commit.
+
+[BLOCKER] Step 20 cannot currently pass for grantor, because the current role
+cannot restore supabase_admin as grantor. The transaction must abort rather than
+commit a membership-grantor change.
+
+10. ROLLBACK AND RECOVERY
+--------------------------
+
+[RECOMMENDED] Any exception at any step aborts the transaction:
+- membership change rolls back;
+- table/trigger/policy rollback;
+- employee update rolls back;
+- audit insert rolls back;
+- no partial state.
+
+[RECOMMENDED] On failure:
+- confirm the target mapping is unchanged;
+- confirm no maintenance table/event exists;
+- confirm membership is still dhoip_owner -> postgres with original options;
+- confirm current_user/session_user restored;
+- do not retry serialization failures automatically;
+- report exact failure.
+
+[BLOCKER] If a grantor-preserving connection cannot be established, do not
+attempt the transaction at all.
+
+11. POST-COMMIT VERIFICATION
+-----------------------------
+
+Use fresh read-only queries after an approved commit:
+
+- exactly one employee for DHC-ADMIN-0001;
+- active;
+- Production identity maps to exactly one employee;
+- no other employee owns Production identity;
+- old Development identity no longer maps to target;
+- no second administrator;
+- employee ID, number, email, status unchanged;
+- system_admin active;
+- effective permission set unchanged;
+- department assignments unchanged;
+- before/after hashes recorded;
+- primary audit event exactly once;
+- operator verification pending or separately verified;
+- membership restored to admin true, inherit false, set false, grantor
+  supabase_admin;
+- dhoip_owner NOLOGIN/no BYPASSRLS unchanged;
+- dhoip_app unchanged;
+- dhoip_migrator disabled;
+- RLS/FORCE RLS unchanged;
+- no application role can access maintenance audit table.
+
+Do not print raw Clerk IDs.
+
+12. REMAINING LIMITATIONS AND APPROVAL REQUIREMENTS
+----------------------------------------------------
+
+[BLOCKER] Grantor preservation failure on the current connection.
+[BLOCKER] No approved owner-capable maintenance connection.
+[BLOCKER] No approved secure parameterized maintenance client path.
+[UNVERIFIED] Actual SET ROLE/RLS behavior under a grantor-preserving path.
+[UNVERIFIED] External operator identity and Supabase log provenance.
+[UNVERIFIED] Actual approval reference.
+[RECOMMENDED] Do not use service_role or BYPASSRLS as a substitute.
+[RECOMMENDED] Do not use dhoip_app.
+[RECOMMENDED] Do not enable dhoip_migrator.
+[RECOMMENDED] Do not create the table outside a separately approved migration
+or maintenance transaction.
+
+Approval gates:
+1. Accept or reject the grantor-metadata change.
+2. Approve a grantor-preserving mechanism if exact restoration is required.
+3. Approve the additive maintenance audit table.
+4. Approve the maintenance window and table locks.
+5. Supply a real approval reference.
+6. Approve secure parameterized execution outside SQL Editor.
+7. Separately authorize the maintenance transaction.
+8. Separately verify operator provenance after logs are available.
+
+13. FILES INSPECTED AND CHANGE CONFIRMATION
+--------------------------------------------
+
+Repository/documents:
+- DHOIP-PRODUCTION-CLERK-MAPPING-FINAL-PREPARATION.txt
+- DHOIP-MAINTENANCE-AUDIT-FINAL-TECHNICAL-REVIEW.txt
+- DHOIP-SUPABASE-PRODUCTION-ADMIN-ACCESS-ASSESSMENT.txt
+- docs/03-delivery/FIRST_PRODUCTION_ADMIN_RUNBOOK.md
+- docs/03-delivery/CLERK_PRODUCTION_SETUP_RUNBOOK.md
+- docs/03-delivery/V1_0_PRODUCTION_READINESS_REPORT.md
+- drizzle/0000_foundation.sql through 0003_faulty_scorpion.sql
+- src/server/db/schema/staff.ts
+- src/server/db/schema/clinical.ts
+- src/server/db/schema/patient-registry.ts
+- src/modules/staff/server/service.ts
+
+Live database, read-only:
+- pg_roles
+- pg_auth_members
+- pg_namespace
+- pg_class
+- pg_policies
+- pg_constraint
+- pg_indexes
+- pg_trigger
+- information_schema.role_table_grants
+- pg_has_role / has_schema_privilege / has_table_privilege
+- pg_proc / pg_extension
+
+No database writes, GRANT, REVOKE, SET ROLE, DDL, INSERT, UPDATE, DELETE,
+migration, deployment, or Git operation was executed. No application source or
+environment file was changed. Only this report was created.
+
+STOP FOR REVIEW. No execution authorization is requested in this task.

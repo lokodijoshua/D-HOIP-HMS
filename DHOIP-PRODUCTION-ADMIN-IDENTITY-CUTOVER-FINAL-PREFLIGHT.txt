@@ -1,0 +1,312 @@
+DHOIP-PRODUCTION-ADMIN-IDENTITY-CUTOVER-FINAL-PREFLIGHT
+========================================================
+
+Authorization: PREFLIGHT AND PREPARATION ONLY
+Identity transition: NOT EXECUTED
+Database writes/DDL/GRANT/REVOKE/SET ROLE: NONE
+Clerk/application/Git/deployment changes: NONE
+
+1. READ-ONLY PREFLIGHT RESULTS
+-------------------------------
+
+[VERIFIED] Connection established to the expected project/database using the
+existing authorized local PostgreSQL configuration. The target project
+identifier matched; no connection string or credential was printed.
+[VERIFIED] current_database: postgres
+[VERIFIED] current_user: postgres
+[VERIFIED] session_user: postgres
+[VERIFIED] PostgreSQL version: 17.12
+
+[VERIFIED] Target employee:
+- Employee number: DHC-ADMIN-0001
+- Exactly one employee row
+- Employee is active
+- Current Clerk mapping is present
+- Current Clerk mapping differs from the Production identity
+
+[VERIFIED] Authorization state:
+- Active system_admin assignments: 1
+- Active role assignments: 1
+- Effective active permission count: 17
+- Active department assignments: 0
+- No active department assignment beyond the verified zero baseline
+
+[VERIFIED] Production identity:
+- Production mapping rows across all employees: 0
+- Production collision rows: 0
+- Existing administrator mapping matches Production identity: no
+
+[VERIFIED] Schema baseline:
+- employees.clerk_user_id: text, NOT NULL
+- employees.updated_at: timestamptz, NOT NULL, default now()
+- employees status check remains active/inactive/revoked
+- employees_clerk_user_id_key unique index exists
+- employees has no relevant triggers
+- dhoip.maintenance_audit_events does not exist
+- no database audit table was created or modified
+
+[VERIFIED] The identity update would affect only:
+- employees.clerk_user_id
+- employees.updated_at
+
+2. TARGET EMPLOYEE CURRENT-STATE CONFIRMATION
+---------------------------------------------
+
+[VERIFIED] The target employee is active and has the expected active
+system_admin assignment.
+[VERIFIED] The effective permission set is the verified 17-permission set.
+[VERIFIED] The active department assignment set is empty.
+[VERIFIED] The existing employee number, email, status, roles, permissions, and
+departments are preserved as the protected baseline.
+
+The raw employee ID, email, and Clerk identities are deliberately omitted from
+this report.
+
+3. PRODUCTION IDENTITY UNMAPPED AND COLLISION-FREE
+---------------------------------------------------
+
+[VERIFIED] No employee currently has the Production Clerk identity.
+[VERIFIED] No other employee has a conflicting Production identity.
+[VERIFIED] The existing mapping is the Development mapping and is not equal to
+the Production identity.
+[VERIFIED] The Production identity was supplied only as a secure runtime
+parameter for those checks. It is not printed here.
+
+4. BEFORE-STATE HASH
+---------------------
+
+Canonical before-state fields:
+- v = 1
+- employee_id
+- employee_number
+- email
+- status
+- clerk_user_id
+- session_invalid_before
+- sessions_revoked_at
+- roles: sorted array of { key, active }
+- permissions: sorted effective permission keys
+- departments: sorted active department IDs
+
+Canonicalization:
+- JSONB object construction;
+- deterministic key ordering;
+- roles, permissions, and departments sorted;
+- UTF-8 encoding;
+- pg_catalog.sha256 over the JSONB text;
+- lowercase hexadecimal output.
+
+Before-state SHA-256:
+
+9c7c06ef3c03f1306b54e71d4a45fc3a2fa395a55781547162064128c0f40a27
+
+The hash is safe to record. The raw Clerk identity, email, and employee ID are
+not included in this report.
+
+5. EXACT PROPOSED TRANSACTION — NOT EXECUTED
+---------------------------------------------
+
+Execution method:
+- Existing authorized local Node/Postgres client.
+- Real bind parameters only.
+- No psql variables.
+- No SQL Editor literal replacement.
+- No application runtime credentials.
+- No role change, GRANT, REVOKE, DDL, or audit-table creation.
+
+Client parameter contract:
+- `$1` = Production Clerk identity, supplied from secure local input.
+- `$2` = current Development Clerk identity, read from the locked row and
+  passed as a bind parameter; never printed.
+- `$3` = target employee row identifier or employee number; no raw value is
+  written to this report.
+
+```sql
+begin;
+set transaction isolation level serializable;
+
+select pg_advisory_xact_lock(748293);
+
+-- 1. Resolve and lock exactly one active target.
+select e.id, e.clerk_user_id, e.employee_number
+from dhoip.employees e
+where e.employee_number = 'DHC-ADMIN-0001'
+  and e.status = 'active'
+for update;
+
+-- Client must require exactly one target row.
+-- $2 must equal the locked row's clerk_user_id.
+-- $1 must differ from $2.
+-- No other employee may have clerk_user_id = $1.
+-- Target must have an active system_admin role.
+-- Effective permissions must match the verified 17-permission set.
+-- Active department assignments must match the verified empty set.
+
+update dhoip.employees
+set
+  clerk_user_id = $1,
+  updated_at = now()
+where employee_number = 'DHC-ADMIN-0001'
+  and status = 'active'
+  and clerk_user_id = $2;
+
+-- Client must require exactly one affected row.
+-- Any other row count aborts and rolls back.
+
+-- Re-read the target and all protected relationships.
+-- Compare the after-state snapshot to the before-state snapshot.
+-- Exclude updated_at from protected comparison.
+-- Require after_state_hash <> before_state_hash.
+-- No employee audit event is inserted.
+
+commit;
+```
+
+The Production identity is not interpolated into the SQL text. The client must
+bind it as a parameter and must not log the parameter.
+
+6. PROTECTED-STATE VERIFICATION LOGIC
+--------------------------------------
+
+After the update and before commit, the client must:
+- read the target employee row;
+- read active roles with role key and active flag;
+- derive effective permissions through:
+  employee_roles -> roles(active) -> role_permissions -> permissions;
+- read active department assignments;
+- build the same canonical JSON structure as the before-state;
+- remove `clerk_user_id` from both canonical objects;
+- require exact equality;
+- require before/after SHA-256 values are 64 lowercase hex characters;
+- require before and after hashes differ;
+- require exactly one updated row;
+- require no Production identity collision;
+- require the old Development identity no longer resolves to the target.
+
+The client must roll back on any mismatch.
+
+7. CONCURRENCY LIMITATIONS
+---------------------------
+
+[VERIFIED] The advisory lock serializes this specific maintenance operation.
+[VERIFIED] The target employee row is locked with SELECT ... FOR UPDATE.
+[INFERENCE] The advisory lock does not prevent unrelated application
+transactions from changing employee role assignments, role-permission
+assignments, or department assignments.
+[VERIFIED] The current maintenance connection has UPDATE on employees, but this
+does not establish safe table-level locking of every authorization relation.
+[RECOMMENDED] Use a maintenance window and re-read all protected relationships
+before commit.
+[RECOMMENDED] Do not add locks or privileges that the connection cannot safely
+obtain.
+
+Known limitation:
+- a concurrent assignment change could commit after the after-snapshot check but
+  before the maintenance transaction commits;
+- SERIALIZABLE isolation reduces this risk but cannot be claimed to provide an
+  absolute guarantee across all application write paths.
+- Do not claim the advisory lock alone prevents unrelated writes.
+
+8. EXTERNAL MAINTENANCE AUDIT TEMPLATE
+---------------------------------------
+
+This record is not atomic with the database transaction. It is compensating
+evidence, not a database audit guarantee.
+
+Template fields:
+- change_reference: DHOIP-CLERK-PROD-RELINK-2026-12-05-001
+- approval_reference: <REQUIRED — genuine approval reference>
+- operation: employee.clerk_identity.relink
+- target_employee_number: DHC-ADMIN-0001
+- operator_reference: <REQUIRED — genuine independently traceable operator>
+- execution_source: parameterized-local-maintenance-client
+- database_session_user: postgres
+- before_state_hash: 9c7c06ef3c03f1306b54e71d4a45fc3a2fa395a55781547162064128c0f40a27
+- after_state_hash: <filled after execution>
+- protected_state_unchanged: <filled after execution>
+- result: <succeeded/failed>
+- verification_outcome: <filled after execution>
+- timestamp: <actual timestamp>
+- atomicity: NON-ATOMIC EXTERNAL RECORD
+
+The operator and approval references must be genuine and independently
+traceable. They are not invented here.
+
+Atomicity limitation:
+- If the database commit succeeds but external record finalization fails, the
+  mapping may have changed without a completed external record.
+- Do not automatically reverse a committed identity change.
+- Investigate and require separate approval for any corrective action.
+
+9. ROLLBACK AND POST-COMMIT FAILURE HANDLING
+---------------------------------------------
+
+[RECOMMENDED] Any failed precondition, affected-row count, protected-state
+comparison, collision check, role check, or permission check aborts the
+transaction. The mapping remains unchanged.
+
+[RECOMMENDED] If the client crashes before commit, the transaction rolls back.
+
+[RECOMMENDED] If commit succeeds but external record finalization fails:
+- stop;
+- preserve the client logs and before hash;
+- compare current database state to the approved intent;
+- require separate approval before any corrective write.
+
+[RECOMMENDED] Do not use an automatic rollback after a successful commit.
+
+10. POST-COMMIT VERIFICATION
+-----------------------------
+
+Run fresh read-only checks after commit:
+- exactly one employee for DHC-ADMIN-0001;
+- employee active;
+- Production identity maps to exactly one employee;
+- that employee is DHC-ADMIN-0001;
+- old Development identity no longer resolves to the target;
+- no other employee has the Production identity;
+- active system_admin remains;
+- effective permissions remain exactly the verified 17;
+- department assignments remain empty;
+- employee number, email, and status unchanged;
+- no second administrator exists;
+- before/after hashes recorded externally;
+- no employee audit actor was fabricated;
+- role membership/grantor and RLS settings unchanged;
+- dhoip_app unchanged;
+- dhoip_migrator remains disabled.
+
+Do not print raw Clerk identities or the email.
+
+11. OPERATIONS NOT PERFORMED
+-----------------------------
+
+- No identity update.
+- No transaction commit.
+- No GRANT, REVOKE, SET ROLE, role membership change, or role change.
+- No DDL, table creation, migration, or audit-table creation.
+- No employee audit insertion.
+- No Clerk configuration, account, or session change.
+- No Supabase configuration change.
+- No application source or environment file change.
+- No Vercel or Hostinger deployment change.
+- No Git operation.
+- No secret or Production Clerk User ID printed or committed.
+
+12. FINAL PREFLIGHT STATUS
+---------------------------
+
+Technical preflight: PASS.
+
+Execution readiness: CONDITIONAL.
+
+Conditions:
+- supply a genuine approval reference and operator reference;
+- accept the non-atomic external audit record;
+- accept that the Development administrator mapping will no longer resolve to
+  the existing employee on Vercel;
+- accept the documented concurrency limitation and use a maintenance window;
+- provide the Production identity only through the secure parameterized client.
+
+No execution authorization is requested in this task. Wait for the operator's
+explicit authorization to execute the prepared transaction.

@@ -15,7 +15,16 @@ export const metadata: Metadata = {
   title: "Register patient",
 };
 
-export default function RegisterPatientPage() {
+export default async function RegisterPatientPage() {
+  const employee = await getCurrentEmployee();
+  if (
+    !employee ||
+    !hasPermission(employee, PERMISSIONS.patientRegister) ||
+    employee.activeDepartmentIds.length === 0
+  ) {
+    redirect("/access-denied");
+  }
+
   return (
     <div className={styles.page}>
       <header className={styles.pageHeader}>
